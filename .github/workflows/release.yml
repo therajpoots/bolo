@@ -1,22 +1,67 @@
-# Pushing a tag such as v0.2.0 builds the Windows program, installs its package
-# once to see that it works, and publishes both. Bolo and install.ps1 download
-# the newest release. Started by hand, everything happens except publishing.
+# A new version number in Cargo.toml is released as soon as it is on main: this
+# builds the Windows program, installs its package once to see that it works,
+# publishes both and makes the tag. Bolo and install.ps1 download the newest
+# release. Pushing a tag such as v0.2.0 does the same. Started by hand,
+# everything happens except publishing.
 name: Release
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
 permissions:
   contents: write
 
+# One after the other, so that each run sees what the one before has published.
+concurrency:
+  group: release-${{ github.event_name }}
+  cancel-in-progress: false
+
 defaults:
   run:
     shell: pwsh
 
 jobs:
+  version:
+    # The main branch of a fork releases nothing.
+    if: github.repository == 'therajpoots/bolo' || github.event_name != 'push' || github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    outputs:
+      is_due: ${{ steps.look.outputs.is_due }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Look whether this version is out already
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+          if (-not $version) { throw 'Cargo.toml does not say which version this is.' }
+          if ('${{ github.ref_type }}' -eq 'tag' -and '${{ github.ref_name }}' -ne "v$version") {
+            throw "The tag is ${{ github.ref_name }}, but Cargo.toml says $version."
+          }
+          # On main, a tag that somebody pushed counts too: its own run publishes it.
+          $known = if ('${{ github.ref_type }}' -eq 'tag') {
+            gh release list --limit 100 --json tagName --jq '.[].tagName'
+          } else {
+            git ls-remote --tags origin | ForEach-Object { ($_ -split 'refs/tags/')[-1] }
+          }
+          if ($LASTEXITCODE) { throw 'GitHub does not say which versions are out.' }
+          if ('${{ github.event_name }}' -ne 'push') {
+            $isDue, $why = 'true', "Bolo $version is built and tried, but not published."
+          } elseif ($known -contains "v$version") {
+            $isDue, $why = 'false', "Bolo $version is out already. To release a new one, raise the version in Cargo.toml and describe it in CHANGELOG.md."
+          } else {
+            $isDue, $why = 'true', "Bolo $version is new, so it is built and published."
+          }
+          "is_due=$isDue" >> $env:GITHUB_OUTPUT
+          $why | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+
   windows:
+    needs: version
+    if: needs.version.outputs.is_due == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
@@ -29,9 +74,6 @@ jobs:
       - name: Version and what is new in it
         run: |
           $version = (./target/release/bolo-cli.exe --version).Split(' ')[-1]
-          if ('${{ github.ref_type }}' -eq 'tag' -and '${{ github.ref_name }}' -ne "v$version") {
-            throw "The tag is ${{ github.ref_name }}, but the program says $version."
-          }
           $section = '(?ms)^## ' + [regex]::Escape($version) + '[^\n]*\n(.*?)(?=^## |\z)'
           $news = [regex]::Match((Get-Content CHANGELOG.md -Raw), $section).Groups[1].Value.Trim()
           if (-not $news) { throw "CHANGELOG.md says nothing about $version." }
@@ -83,16 +125,17 @@ jobs:
           } | ConvertTo-Json -Depth 4 | Set-Content release/latest.json -Encoding utf8NoBOM
           Get-Content release/latest.json
       - uses: actions/upload-artifact@v4
-        if: github.ref_type != 'tag'
+        if: github.event_name != 'push'
         with:
           name: bolo-windows-x64
           path: |
             release/
             notes.md
       - name: Publish
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $files = Get-ChildItem release | ForEach-Object FullName
-          gh release create '${{ github.ref_name }}' @files --title "Bolo $env:VERSION" --notes-file notes.md
+          # The tag comes with the release, unless somebody has pushed it before.
+          gh release create "v$env:VERSION" @files --target '${{ github.sha }}' --title "Bolo $env:VERSION" --notes-file notes.md

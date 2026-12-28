@@ -235,6 +235,10 @@ packaging/            the MSIX package
 How it works and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Measurements:
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
+To release a version, raise it in `Cargo.toml`, run `cargo check` so that `Cargo.lock` follows, and give
+it a section in `CHANGELOG.md`. As soon as that is on `main`, GitHub builds, tests and publishes it. A
+merge that leaves the version as it is releases nothing.
+
 ### macOS and Linux
 
 ```sh
