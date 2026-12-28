@@ -1,4 +1,4 @@
-"""Holds the key, speaks, and presses Escape at every moment, as a user would.
+"""Holds the keys, speaks, and presses Escape at every moment, as a user would.
 
     python test_overlay.py <folder with bolo.exe and bolo-cli.exe>
 
@@ -29,6 +29,7 @@ user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 RECORDING = Path(__file__).resolve().parents[1] / "audio" / "roman-urdu.flac"
 KEY_UP, EXTENDED = 2, 1
 RIGHT_CTRL = (0xA3, EXTENDED)
+F8 = (0x77, 0)
 CTRL, SHIFT, M, ESCAPE = (0xA2, 0), (0xA0, 0), (0x4D, 0), (0x1B, 0)
 SLOW = 6
 PORT = 8099
@@ -87,6 +88,33 @@ def windows_called(title):
             user32.GetWindowRect(window, ctypes.byref(area))
             place = (area.left, area.top, area.right - area.left, area.bottom - area.top)
             found.append((bool(user32.IsWindowVisible(window)), place))
+        return True
+
+    kind = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows(kind(look), 0)
+    return found
+
+
+def texts_in_notepad():
+    """What stands in each window of the real Notepad, by its title."""
+    LENGTH, TEXT = 0x000E, 0x000D
+    found = {}
+
+    def look(window, _):
+        title = ctypes.create_unicode_buffer(200)
+        user32.GetWindowTextW(window, title, 200)
+        if title.value.endswith("Notepad") and user32.IsWindowVisible(window):
+            parts = []
+
+            def look_inside(part, _):
+                size = user32.SendMessageW(part, LENGTH, 0, 0)
+                content = ctypes.create_unicode_buffer(size + 1)
+                user32.SendMessageW(part, TEXT, size + 1, content)
+                parts.append(content.value.replace("\r\n", "\n").replace("\r", "\n"))
+                return True
+
+            user32.EnumChildWindows(window, kind(look_inside), 0)
+            found[title.value] = "\n".join(parts)
         return True
 
     kind = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -184,6 +212,13 @@ class SlowModel(BaseHTTPRequestHandler):
     """Answers like llama.cpp's server, but takes its time."""
 
     asked = threading.Event()
+    delay = SLOW
+    reply = "Too late."
+
+    @classmethod
+    def start(cls):
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), cls)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def answer(self, content):
         body = json.dumps(content).encode()
@@ -204,8 +239,8 @@ class SlowModel(BaseHTTPRequestHandler):
         # Getting ready asks for no more than ten.
         if json.loads(request).get("max_tokens", 0) > 10:
             self.asked.set()
-            time.sleep(SLOW)
-        self.answer({"choices": [{"message": {"content": "Too late."}, "finish_reason": "stop"}]})
+            time.sleep(self.delay)
+        self.answer({"choices": [{"message": {"content": self.reply}, "finish_reason": "stop"}]})
 
     def log_message(self, *_):
         pass
@@ -265,9 +300,9 @@ class Bolo:
             return database.execute("SELECT raw_text, final_text, notice FROM entries ORDER BY id").fetchall()
 
 
-def speak(seconds):
+def speak(seconds, key=RIGHT_CTRL):
     """Hold the key so long. The overlay has to be there soon."""
-    press(RIGHT_CTRL)
+    press(key)
     wait_for("the overlay appears", overlays, 3)
     time.sleep(seconds)
 
@@ -303,7 +338,26 @@ def test_dictation(bolo, notepad):
     check("no browser is needed for all that", not bolo.has_browser(), " ".join(bolo.helpers()))
 
 
+def test_bar(bolo, notepad):
+    # Before version 4 of the settings there was no bar.
+    bolo.start("--hidden", version=4, interface={"overlay_design": "bar"})
+    time.sleep(8)
+    notepad.focus()
+    before = notepad.text()
+    speak(3.0)
+    photograph("bar")
+    [(_, _, width, height)] = overlays()
+    check("the bar is wide and low", 400 < width < 480 and height < 130, f"{width} x {height}")
+    let_go(RIGHT_CTRL)
+    wait_for("the words arrive with the bar too", lambda: notepad.text() != before, 60)
+    wait_for("and the bar leaves by itself", lambda: not overlays(), 3)
+    check("no browser is needed for the bar", not bolo.has_browser(), " ".join(bolo.helpers()))
+
+
 def test_escape(bolo, notepad):
+    bolo.start("--hidden")
+    time.sleep(8)
+    notepad.focus()
     before, entries, escapes = notepad.text(), len(bolo.history()), notepad.escapes()
 
     speak(1.5)
@@ -331,8 +385,6 @@ def test_escape(bolo, notepad):
 
 
 def test_rewriting(bolo, notepad):
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), SlowModel)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
     bolo.start(
         "--hidden",
         llm={"provider": "llama_cpp", "llama_cpp_url": f"http://127.0.0.1:{PORT}", "timeout_ms": 20000},
@@ -353,6 +405,71 @@ def test_rewriting(bolo, notepad):
     print(f"        {heard!r}: {notice}")
     check("with the reason", bool(heard) and "Esc" in notice, notice)
     nothing_follows(notepad, before, 2)
+
+
+def ask_the_assistant(what):
+    """Hold its key and speak, until it shows what it will do."""
+    SlowModel.asked.clear()
+    speak(2.5, F8)
+    let_go(F8)
+    wait_for(what, SlowModel.asked.is_set, 60)
+    # It may ask the model a second time.
+    time.sleep(1.5)
+    check("it shows what it will do", bool(overlays()))
+
+
+def test_assistant(bolo, notepad, folder):
+    """What is said becomes a plan, and only a tap of the key lets it happen."""
+    draft = "Agenda\n\n- Budget\n- Next steps"
+    write = {"action": "write", "text": draft}
+    SlowModel.delay = 0.2
+    SlowModel.reply = json.dumps({"steps": [write]})
+    bolo.start(
+        "--hidden",
+        version=4,
+        hotkeys={"assistant": "F8"},
+        llm={"provider": "llama_cpp", "llama_cpp_url": f"http://127.0.0.1:{PORT}", "timeout_ms": 20000},
+        interface={"overlay_design": "bar"},
+    )
+    time.sleep(8)
+    notepad.focus()
+    before = notepad.text()
+
+    ask_the_assistant("the assistant makes a plan")
+    photograph("assistant-question")
+    check("and waits for an answer", notepad.text() == before)
+    goes_away("with a question in it")
+    nothing_follows(notepad, before, 2)
+    check("the draft is in the history", draft in bolo.history()[-1][1], bolo.history()[-1])
+
+    ask_the_assistant("it can be asked again")
+    ask_the_assistant("held, the key takes another command instead of a yes")
+    check("so nothing is written", notepad.text() == before)
+    tap(F8)
+    wait_for("a tap lets it write", lambda: draft in notepad.text(), 5, notepad.text)
+    wait_for("and the bar leaves by itself", lambda: not overlays(), 5)
+
+    # Now with the real Notepad, in which a file is open already.
+    diary = folder / "diary.txt"
+    diary.write_text("Old words", encoding="utf-8")
+    subprocess.Popen(["notepad.exe", str(diary)])
+    is_open = lambda: any("Old words" in text for text in texts_in_notepad().values())
+    wait_for("a file is open in Notepad", is_open, 20, lambda: str(texts_in_notepad()))
+    notepad.focus()
+    before = notepad.text()
+    SlowModel.reply = json.dumps({"steps": [{"action": "open_app", "app": "Notepad"}, write]})
+    ask_the_assistant("it plans to open Notepad")
+    photograph("assistant-notepad")
+    check("Notepad is not opened yet", len(texts_in_notepad()) == 1, texts_in_notepad())
+    tap(F8)
+    is_there = lambda: any(draft in text for text in texts_in_notepad().values())
+    wait_for("Notepad opens with the draft", is_there, 25, lambda: f"{texts_in_notepad()} {bolo.history()[-1]}")
+    time.sleep(1)
+    pages = texts_in_notepad()
+    kept = [text for text in pages.values() if "Old words" in text]
+    check("in a page of its own", len(pages) == 2 and len(kept) == 1 and draft not in kept[0], pages)
+    check("and nowhere else", notepad.text() == before)
+    subprocess.run(["taskkill", "/IM", "notepad.exe", "/F"], capture_output=True)
 
 
 def test_problem(bolo, notepad):
@@ -405,16 +522,20 @@ def main(source):
     shutil.copytree(source, program)
     (program / "data").mkdir(exist_ok=True)
     subprocess.run([program / "bolo-cli.exe", "models", "--install", "hinglish-swift"], check=True)
+    SlowModel.start()
     notepad = Notepad(folder)
     bolo = Bolo(program)
     try:
         test_dictation(bolo, notepad)
+        test_bar(bolo, notepad)
         test_escape(bolo, notepad)
         test_rewriting(bolo, notepad)
+        test_assistant(bolo, notepad, folder)
         test_problem(bolo, notepad)
         test_designs(bolo)
     finally:
         let_go(RIGHT_CTRL)
+        let_go(F8)
         photograph("last")
         bolo.stop()
         notepad.process.kill()
