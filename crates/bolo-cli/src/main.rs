@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context, Result};
+use bolo_core::assistant;
 use bolo_core::catalog::{self, Component, Role};
 use bolo_core::export::{self, Format};
 use bolo_core::hardware::Hardware;
@@ -88,9 +89,16 @@ enum Command {
         #[arg(required = true)]
         text: Vec<String>,
     },
+    /// Show what the assistant would do about a command. Nothing is opened or
+    /// written.
+    Assist {
+        #[arg(required = true)]
+        text: Vec<String>,
+    },
     /// Test the real thing: microphone, speech, fallback, insertion, privacy.
     Smoke {
-        /// mic, speech, fallback, insert, dictation, meeting or privacy. Default: all.
+        /// mic, speech, fallback, insert, dictation, assistant, meeting or privacy.
+        /// Default: all.
         tests: Vec<String>,
         /// A recording to use instead of the bundled one.
         #[arg(long)]
@@ -155,6 +163,7 @@ fn main() {
         Command::Rewrite { mode, context, text } => {
             rewrite_text(&paths, &mode, context.as_deref(), &text.join(" "))
         }
+        Command::Assist { text } => assist(&paths, &text.join(" ")),
         Command::Smoke { tests, audio } => smoke::run(&paths, &tests, audio),
         Command::Update { check, yes } => update_bolo(&paths, check, yes),
         Command::Schema { out } => schema(out),
@@ -434,6 +443,34 @@ fn transcribe(
         }
     }
     Ok(())
+}
+
+fn assist(paths: &Paths, text: &str) -> Result<()> {
+    let launcher = Launcher::this_program()?;
+    let config = Config::load(&paths.config()).config;
+    let hardware = detect(paths, &launcher);
+    let desktop: Arc<dyn Desktop> = Arc::new(bolo_platform::desktop());
+    let language = LanguageService::new(launcher, paths.clone(), desktop, hardware, |_| {});
+    language.configure(&config.llm, &config.network, config.speech.go_first);
+    language.prepare(assistant::preamble());
+    let _hold = language.hold(true);
+    let result = language
+        .client(std::time::Duration::from_secs(120))
+        .map_err(|problem| anyhow!("{problem}"))
+        .and_then(|client| {
+            let begun = std::time::Instant::now();
+            let plan = assistant::plan(&client, text, std::time::Duration::from_secs(120))
+                .map_err(|problem| anyhow!("{problem}"))?;
+            println!("{}", serde_json::to_string(&plan)?);
+            eprintln!(
+                "{} [{} ms]",
+                assistant::describe(&plan),
+                begun.elapsed().as_millis()
+            );
+            Ok(())
+        });
+    language.stop();
+    result
 }
 
 fn rewrite_text(paths: &Paths, mode: &str, context: Option<&str>, text: &str) -> Result<()> {

@@ -76,8 +76,13 @@ export function render(container, { open, head }) {
         text.textContent = message || state.preview;
         break;
       case "rewriting":
-        fill(title, state.dictation.mode ? `Rewriting: ${state.dictation.mode}` : "Rewriting");
-        text.textContent = state.preview;
+        // The assistant does something else, and says what.
+        fill(title, state.dictation.mode === "Assistant" ? "Working on it" : `Rewriting: ${state.dictation.mode}`);
+        text.textContent = message || state.preview;
+        break;
+      case "confirming":
+        fill(title, "Shall I do this?");
+        text.textContent = message;
         break;
       case "failed":
         fill(title, "That did not work");

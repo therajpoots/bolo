@@ -30,6 +30,10 @@ On macOS and Linux the first and third lock apply, not the second.
 One thing is outside Bolo's control: *names* are looked up by Windows' own DNS service, so a lookup
 could still happen where a connection cannot.
 
+When you tell the assistant to open a page or to search, it hands the address to your browser, as if you
+had typed it there. Your browser then talks to that site, and a search goes to Google unless you change
+`assistant.search` in `config.json`. Bolo itself sends nothing, and the plan is made on your computer.
+
 ## New versions
 
 The question to GitHub is "what is the newest release of Bolo?" and nothing else. It contains the
@@ -68,7 +72,7 @@ does not put it in the clipboard history or sync it to other devices.
 To notice one held key such as Right Ctrl, Bolo has to use a Windows keyboard hook. It compares key
 codes with that one key and keeps nothing. With a combination or a function key there is no hook, and
 Windows itself reports only that shortcut, except while the bar, the orb or the mini is on the screen: then the
-hook is there for *Esc*, which sends them away.
+hook is there for *Esc*, which sends them away. The key of the assistant works in the same way.
 
 ## The screen
 

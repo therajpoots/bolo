@@ -3,6 +3,8 @@
 //! These use the same code as the app. Nothing is kept: recordings stay in
 //! memory or are deleted, and the history of the test is thrown away.
 
+mod assistant;
+mod live;
 #[cfg(windows)]
 mod typing;
 #[cfg(windows)]
@@ -32,12 +34,13 @@ const SAMPLE: &[u8] = include_bytes!("../../../../tests/audio/roman-urdu.flac");
 /// Words the transcript of the sample must contain, whatever their spelling.
 const EXPECTED: [&[&str]; 2] = [&["pakistan"], &["azaadi", "aazaadi", "azadi", "aazadi"]];
 
-const ALL: [&str; 7] = [
+const ALL: [&str; 8] = [
     "mic",
     "speech",
     "fallback",
     "insert",
     "dictation",
+    "assistant",
     "meeting",
     "privacy",
 ];
@@ -89,6 +92,7 @@ pub fn run(paths: &Paths, tests: &[String], audio: Option<PathBuf>) -> Result<()
             "dictation" => typing::dictation(&bench),
             #[cfg(not(windows))]
             "insert" | "dictation" => Ok(Verdict::Skipped("only automated on Windows so far".into())),
+            "assistant" => assistant::assistant(&bench),
             "meeting" => meeting(&bench),
             "privacy" => privacy(&bench),
             other => Err(anyhow!("no such test; choose from {}", ALL.join(", "))).context(other.to_owned()),

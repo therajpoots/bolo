@@ -1,6 +1,8 @@
 //! Windows 10 and 11.
 
+mod apps;
 mod clipboard;
+mod front;
 mod graphics;
 mod hotkeys;
 mod input;
@@ -20,25 +22,23 @@ use std::path::Path;
 use std::thread::JoinHandle;
 
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::RECT;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ,
     RRF_RT_REG_SZ,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::Shell::{
     ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems, SHQueryUserNotificationState, ShellExecuteW,
     QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, SW_SHOWNORMAL,
-};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use bolo_core::config::InsertMethod;
 
 use crate::{
-    AppInfo, Connection, Desktop, InputVolume, InsertOptions, Permission, PermissionState, PlatformError,
-    Result,
+    AppInfo, Connection, Desktop, InputVolume, InsertOptions, InstalledApp, Permission, PermissionState,
+    PlatformError, Result, Shortcut,
 };
 
 pub use hotkeys::Hotkeys;
@@ -49,33 +49,7 @@ pub struct WindowsDesktop;
 
 impl Desktop for WindowsDesktop {
     fn foreground_app(&self) -> Option<AppInfo> {
-        // SAFETY: plain queries; every handle opened here is closed again.
-        unsafe {
-            let window = GetForegroundWindow();
-            if window.is_invalid() {
-                return None;
-            }
-            let mut process_id = 0u32;
-            GetWindowThreadProcessId(window, Some(&mut process_id));
-            let mut title = [0u16; 512];
-            let length = GetWindowTextW(window, &mut title).max(0) as usize;
-            let mut bounds = RECT::default();
-            let _ = GetWindowRect(window, &mut bounds);
-            let title = String::from_utf16_lossy(&title[..length]);
-            let (executable, elevated) = rights::describe_process(process_id);
-            Some(AppInfo {
-                executable,
-                elevated: elevated && !rights::is_administrator(),
-                is_bolo: process_id == std::process::id() && title == "Bolo",
-                title,
-                bounds: (
-                    bounds.left,
-                    bounds.top,
-                    bounds.right - bounds.left,
-                    bounds.bottom - bounds.top,
-                ),
-            })
-        }
+        front::app()
     }
 
     fn insert(&self, text: &str, options: &InsertOptions) -> Result<()> {
@@ -103,6 +77,41 @@ impl Desktop for WindowsDesktop {
 
     fn clipboard_text(&self) -> Option<String> {
         clipboard::text()
+    }
+
+    fn installed_apps(&self) -> Vec<InstalledApp> {
+        apps::installed()
+    }
+
+    fn launch(&self, app: &InstalledApp, for_text: bool) -> Result<()> {
+        apps::launch(app, for_text)
+    }
+
+    fn windows(&self) -> Vec<AppInfo> {
+        front::windows()
+    }
+
+    fn bring_forward(&self, window: &AppInfo) {
+        front::bring(window.window);
+    }
+
+    fn press(&self, shortcut: &Shortcut) -> Result<()> {
+        let bad = || PlatformError::BadShortcut(shortcut.to_string());
+        let Shortcut::Combination { modifiers, key } = shortcut else {
+            return Err(bad());
+        };
+        let main = hotkeys::virtual_key(key).ok_or_else(bad)?;
+        let held: Vec<VIRTUAL_KEY> = [
+            (modifiers.ctrl, VK_CONTROL),
+            (modifiers.alt, VK_MENU),
+            (modifiers.shift, VK_SHIFT),
+            (modifiers.meta, VK_LWIN),
+        ]
+        .into_iter()
+        .filter_map(|(is_held, key)| is_held.then_some(key))
+        .collect();
+        input::release_modifiers();
+        input::press(&held, main)
     }
 
     fn copy(&self, text: &str) -> Result<()> {
@@ -280,6 +289,7 @@ impl Desktop for WindowsDesktop {
     }
 
     fn open_page(&self, address: &str) {
+        front::make_way();
         // A browser that Bolo starts would be one of its helpers, without network.
         let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
         let explorer = Path::new(&windows).join("explorer.exe");
@@ -320,7 +330,7 @@ fn ask_the_shell<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -
 }
 
 fn registry_text(root: HKEY, key: &str, value: &str) -> Option<String> {
-    let mut buffer = [0u16; 64];
+    let mut buffer = [0u16; 512];
     let mut size = std::mem::size_of_val(&buffer) as u32;
     // SAFETY: `buffer` is large enough for `size` bytes and outlives the call.
     unsafe {

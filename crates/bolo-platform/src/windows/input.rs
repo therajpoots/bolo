@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use bolo_core::config::PasteKeys;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
     VIRTUAL_KEY, VK_CONTROL, VK_INSERT, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RETURN,
     VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
@@ -83,6 +83,14 @@ fn send(inputs: &[INPUT]) -> Result<()> {
     }
 }
 
+/// Make Bolo the program with the last input, by moving the mouse nowhere.
+pub(super) fn count_as_last() {
+    let _ = send(&[INPUT {
+        r#type: INPUT_MOUSE,
+        ..INPUT::default()
+    }]);
+}
+
 /// The user may still hold the shortcut's keys, and Ctrl+Shift+V is not Ctrl+V.
 /// Wait a moment for them to let go, then let go for them.
 pub fn release_modifiers() {
@@ -105,7 +113,7 @@ pub fn release_modifiers() {
     }
 }
 
-fn press(modifiers: &[VIRTUAL_KEY], main: VIRTUAL_KEY) -> Result<()> {
+pub(super) fn press(modifiers: &[VIRTUAL_KEY], main: VIRTUAL_KEY) -> Result<()> {
     let mut inputs: Vec<INPUT> = modifiers.iter().map(|modifier| key(*modifier, false)).collect();
     inputs.push(key(main, false));
     inputs.push(key(main, true));

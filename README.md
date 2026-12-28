@@ -12,7 +12,7 @@ Upgrading from 0.3 reuses your existing models, settings and history. No new mod
 While you hold the key, a narrow bar shows the audio level, gain, active mode and words so far.
 *Settings → General → Design* offers two more: the *Mini*, a small oval of dark glass whose bars are
 green while you speak, blue while Bolo writes and red when something went wrong, and the original
-glowing *Orb*. The mini needs no browser on Windows. Whoever used the orb or the mini keeps it after an
+glowing *Orb*. On Windows Bolo draws the bar and the mini itself, without a browser. Whoever used the orb or the mini keeps it after an
 update.
 
 ![Recording a quiet dictation with the bar](docs/images/bar.jpg)
@@ -112,6 +112,29 @@ spelling from the language model and puts everything else back as you said it. T
 change the wording, but not lose or invent a number or a "not". If the model is missing, too slow or
 fails these checks, Bolo inserts your exact words and says why.
 
+### Assistant
+
+Choose a key under *Settings → Assistant*, such as Caps Lock or F8. Hold it and say what Bolo should
+do, in Roman Urdu or English:
+
+| You say | Bolo |
+|---|---|
+| notepad kholo aur kal ki meeting ka agenda likho | shows the agenda, and writes it into Notepad when you tap the key again |
+| calculator kholo | opens the app, as Windows Search would |
+| Lahore ka mausam search karo | searches with your browser |
+
+![The bar shows what Bolo will write and waits for a tap](docs/images/assistant.jpg)
+
+It uses the language model you already have. That model only proposes steps; Bolo decides what is
+possible: opening apps of the Start menu and web pages, and writing text into the app in front. It never
+opens command lines, runs commands, or deletes, sends or buys anything. What the model wrote is always
+shown before it is typed. So is anything you did not say, such as a wrong number, a different app or the
+address of a site Bolo does not know. *Write Notepad drafts without asking* skips that for plain drafts.
+Notepad, Word, Excel and other editors get a new document, so a draft never lands in a file that is
+open. Anywhere else Bolo writes where the app has its cursor: it cannot pick a chat or a form field for
+you. A draft that could not be written is on the clipboard, and every draft is in the History. The
+assistant works on Windows only.
+
 ### Quiet microphones
 
 *Settings → Microphone → Test* compares the input level with what Bolo receives. The test stops
@@ -174,14 +197,15 @@ bolo-cli setup [--commercial]                  download what this computer needs
 bolo-cli doctor                                check hardware, permissions, models
 bolo-cli transcribe talk.mp4 --format srt,md   transcribe files
 bolo-cli rewrite --mode email "sara ko likho ke invoice attached hai"
+bolo-cli assist "calculator kholo"             show what the assistant would do, without doing it
 bolo-cli models                                list, --install, --remove, --verify
 bolo-cli update                                look for a new version and install it
 bolo-cli smoke                                 test the real microphone, models and insertion
 ```
 
-`smoke` runs seven tests: `mic`, `speech` (offline), `fallback` (Ollama not reachable), `insert`,
-`dictation` (key to inserted text), `meeting` and `privacy`. The insertion tests open a small window
-and use the keyboard for a few seconds.
+`smoke` runs eight tests: `mic`, `speech` (offline), `fallback` (Ollama not reachable), `insert`,
+`dictation` (key to inserted text), `assistant` (key to a plan that is only rehearsed), `meeting` and
+`privacy`. The insertion tests open a small window and use the keyboard for a few seconds.
 
 Settings are one JSON file, described by [config/bolo.schema.json](config/bolo.schema.json). To use
 [Ollama](https://ollama.com) or your own llama.cpp server instead of the built-in one, choose it under

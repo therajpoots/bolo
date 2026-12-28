@@ -6,7 +6,7 @@
 // anything was said, ?scene=trouble a program where the key does nothing and a
 // full graphics card, ?theme=light or dark the colours. overlay.html is what
 // shows above other windows, with ?design=mini the small one, and with
-// ?scene=recording, quiet or failed something to show. update.html asks about a
+// ?scene=recording, quiet, question or failed something to show. update.html asks about a
 // new version, with ?scene=stuck that cannot be installed. The program itself
 // never loads this file.
 
@@ -33,7 +33,7 @@ const mode = (id, name, description, kind, prompt = "", more = {}) => ({
 
 const config = {
   version: 4,
-  hotkeys: { dictate: "RightCtrl", behavior: "hold", next_mode: "Ctrl+Shift+M", paste_last: "" },
+  hotkeys: { dictate: "RightCtrl", behavior: "hold", next_mode: "Ctrl+Shift+M", paste_last: "", assistant: options.has("assistant") ? "RightAlt" : "" },
   audio: {
     microphone: null,
     boost: true,
@@ -77,6 +77,7 @@ const config = {
     start_hidden: false,
     start_with_system: false,
   },
+  assistant: { quick_drafts: false, search: "https://www.google.com/search?q={query}" },
   updates: { automatic: true },
   active_mode: "clean",
   modes: [
@@ -620,6 +621,23 @@ const commands = {
   check_shortcut: ({ text }) => text,
   ollama_models: () => ["qwen3.5:2b", "gemma3:4b"],
   export_entry: ({ id, format }) => `C:\\Users\\Ayesha\\AppData\\Local\\Bolo\\exports\\transcript ${id}.${format}`,
+  async plan_assistant({ text }) {
+    await pause(900);
+    if (/delete|hatao|send|bhejo/i.test(text)) {
+      return { summary: "", steps: [], refusal: "Bolo does not delete or send anything.", asks: false, doubts: [] };
+    }
+    const agenda = "Agenda for tomorrow's meeting\n\n1. Updates from each person\n2. Open problems\n3. Next steps and owners";
+    return {
+      summary: "Open Notepad, then write “Agenda for tomorrow's meeting 1. Updates from each person 2. Open problems 3. Next steps and owners”.",
+      steps: [
+        { action: "open_app", app: "Notepad" },
+        { action: "write", text: agenda },
+      ],
+      refusal: null,
+      asks: !config.assistant.quick_drafts,
+      doubts: [],
+    };
+  },
   async try_mode({ text }) {
     await pause(900);
     return { text: `${text[0].toUpperCase()}${text.slice(1)}.`, notice: null, rewrite_ms: 900 };
@@ -715,6 +733,12 @@ setTimeout(() => {
     if (!options.has("hold")) {
       setTimeout(finish, 6000);
     }
+  } else if (scene === "question") {
+    stage(
+      "confirming",
+      "Open Notepad, then write “Agenda for tomorrow's meeting 1. Updates from each person 2. Open problems 3. Next steps and owners”. Tap the key again to do it, or Esc.",
+      "Assistant",
+    );
   } else if (scene === "failed") {
     stage("failed", "The microphone sends no sound at all. Check its mute key, or choose another one in Settings.");
   }

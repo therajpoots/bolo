@@ -10,7 +10,7 @@ bolo                     window, tray, shortcut, overlay, dictation, history
 ├── bolo --speech-worker     live dictation          (transcribe.cpp, GPU or CPU)
 ├── bolo --speech-worker     files and meetings      (low priority, only while needed)
 ├── llama-server             rewriting and notes     (llama.cpp, own port and key, 127.0.0.1)
-└── WebView2 / WKWebView     draws the window, the bar or the orb   (only while there is one)
+└── WebView2 / WKWebView     draws the window and the orb   (only while there is one)
 ```
 
 Speech recognition and the language model never run inside the app itself. If a model crashes or
@@ -72,6 +72,32 @@ prevent that (`crates/bolo-core/src/guard.rs`):
 
 If a check fails, you get your exact words and a short explanation.
 
+## The assistant
+
+A second key to hold turns speech into a command (`hotkeys.assistant`; there is none until the user
+chooses one). It goes the way of a dictation until there is a transcript. Then:
+
+1. **Plan.** The language model answers with JSON (`crates/bolo-core/src/assistant.rs`), and the server
+   is given a schema that allows nothing else. There are four steps: open an app of the Start menu, write,
+   open a web page, search the web. Urdu numbers and days become digits and English names first.
+2. **Check.** Bolo reads the plan strictly. A step that is not one of the four, a command line, or an
+   address that is not of the web spoils the whole plan. Numbers, days, apps and sites that nobody said are
+   noted as doubts.
+3. **Ask.** Whatever the model wrote is shown before it is typed, and so is every doubt that is left after
+   the model had a second try. A tap of the same key says yes, Esc says no; holding the key for another
+   command, or 25 seconds without an answer, mean no too. Only new Notepad drafts without a doubt can skip
+   this, if the user allows it.
+4. **Do.** `crates/bolo-runtime/src/assistant.rs` starts the app outside Bolo's own network lock, helps
+   its window to the front if Windows holds it back, and writes only when it has stayed there. It never
+   writes into a terminal, into Bolo or into a web page. An editor has to show a new document first: Word
+   and PowerPoint are started with one, the others get Ctrl+N, and the title of the window tells whether
+   that worked. If something is not as expected, it stops, and the text is on the clipboard. Escape stops
+   it at any time.
+
+The model never chooses keys, programs by path, or commands. Whoever wants another step has to add it in
+Rust, with its own checks. `bolo-cli assist` shows a plan without doing it, and `bolo-cli smoke assistant`
+rehearses all four stages with the real models.
+
 ## Crates
 
 | Crate | What it does |
@@ -131,10 +157,12 @@ any static web server to work on it with sample data; see the first lines of
 - **Programs that run as administrator.** Windows hides every key from Bolo while one of them is in
   front, so holding the key would silently do nothing. Bolo notices such a program, says so once, and
   offers to restart itself as administrator.
-- **The mini is drawn without a browser.** As a page, seven moving bars took half a processor core
-  and kept a browser engine with 270 MB in memory all day. On Windows Bolo now calculates the picture
-  itself (`crates/bolo-app/src/mini`), which takes 2 % of a core, in a window that exists only while
-  there is something to see. Optional clear glass samples colours beside the mini. The main window and bar do not sample the screen.
+- **The bar and the mini are drawn without a browser.** As a page, seven moving bars took half a
+  processor core and kept a browser engine with 270 MB in memory all day. On Windows Bolo now calculates
+  the pictures itself (`crates/bolo-app/src/bar` and `crates/bolo-app/src/mini`), in a window that exists
+  only while there is something to see. `cargo test -p bolo-app -- --ignored pictures` writes pictures of
+  the bar in all its states. Optional clear glass samples colours beside the mini. The main window and the
+  bar do not sample the screen.
 - **A closed window is let go.** After a minute Bolo gives up its page and with it the browser engine.
-  Opening it again takes about a second. The bar and the orb are pages too: whoever chooses one of
-  them keeps the engine.
+  Opening it again takes about a second. The orb is a page too: whoever chooses it keeps the engine. On
+  other systems all three designs are pages.

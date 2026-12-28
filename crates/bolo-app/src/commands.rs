@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use bolo_audio::capture::{self, InputDevice};
 use bolo_audio::decode::MEDIA_EXTENSIONS;
+use bolo_core::assistant::{self, Step};
 use bolo_core::catalog::{self, ModelSpec};
 use bolo_core::export::{self, Format};
 use bolo_core::hardware::{self, Hardware, Recommendation};
@@ -52,6 +53,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         demonstrate_overlay,
         overlay_loaded,
         try_mode,
+        plan_assistant,
         list_history,
         open_entry,
         rename_entry,
@@ -252,6 +254,35 @@ fn try_mode(state: App, mode: Mode, text: String, context: Option<String>) -> Ou
         &config.llm,
         client.as_ref().map_err(Clone::clone),
     )
+}
+
+/// What the assistant would do about a command. Nothing is opened or written.
+#[derive(Serialize)]
+struct PlanView {
+    summary: String,
+    steps: Vec<Step>,
+    refusal: Option<String>,
+    /// Bolo would show the plan and wait for the key.
+    asks: bool,
+    /// What it contains although nobody said it.
+    doubts: Vec<String>,
+}
+
+#[tauri::command(async)]
+fn plan_assistant(state: App, text: String) -> Answer<PlanView> {
+    let config = state.config();
+    let _hold = state.language.hold(true);
+    state.language.prepare(assistant::preamble());
+    let patience = Duration::from_secs(60);
+    let client = state.language.client(patience).map_err(sentence)?;
+    let plan = assistant::plan(&client, &text, patience)?;
+    Ok(PlanView {
+        summary: assistant::describe(&plan),
+        asks: assistant::asks_first(&plan, config.assistant.quick_drafts),
+        steps: plan.steps,
+        refusal: plan.refusal,
+        doubts: plan.doubts,
+    })
 }
 
 #[tauri::command(async)]

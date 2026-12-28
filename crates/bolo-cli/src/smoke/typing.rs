@@ -1,19 +1,17 @@
 //! Tests that put text into another window. They need the keyboard focus for a
 //! few seconds and are only automated on Windows so far.
 
-use std::sync::{mpsc, Arc, Mutex, RwLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use bolo_audio::{decode, samples_to_ms};
-use bolo_core::config::{HotkeyBehavior, InsertMethod, PasteKeys};
-use bolo_core::history::History;
+use bolo_core::config::{InsertMethod, PasteKeys};
 use bolo_core::modes;
 use bolo_platform::{Action, Desktop, HotkeyEvent, InsertOptions};
-use bolo_runtime::dictation::{Dictation, Services, Stage, Update};
-use bolo_runtime::language::{LanguageService, LanguageStatus};
-use bolo_runtime::speech::SpeechStatus;
+use bolo_runtime::dictation::{Stage, Update};
 
+use super::live::Live;
 use super::window::{OnlyTestWindow, TestWindow};
 use super::{check_words, Bench, Verdict};
 
@@ -71,55 +69,11 @@ pub fn insert() -> Result<Verdict> {
 /// The recording stands in for the voice.
 pub fn dictation(bench: &Bench) -> Result<Verdict> {
     let mut config = bench.config.clone();
-    config.audio.microphone = Some(format!("file:{}", bench.audio.display()));
-    config.audio.sounds = false;
-    config.hotkeys.behavior = HotkeyBehavior::Hold;
     config.active_mode = modes::CLEAN.into();
-    config.history.keep_audio = false;
     let length = samples_to_ms(decode::decode_file(&bench.audio)?.len());
-
     let desktop: Arc<dyn Desktop> = Arc::new(OnlyTestWindow(bolo_platform::desktop()));
-    let language = LanguageService::new(
-        bench.launcher.clone(),
-        bench.paths.clone(),
-        Arc::clone(&desktop),
-        bench.hardware.clone(),
-        |_| {},
-    );
-    let history = Arc::new(Mutex::new(History::in_memory()?));
-    let (sender, updates) = mpsc::channel();
-    let sender = Mutex::new(sender);
-    let dictation = Dictation::start(
-        Services {
-            config: Arc::new(RwLock::new(config)),
-            paths: bench.paths.clone(),
-            launcher: bench.launcher.clone(),
-            desktop,
-            language: language.clone(),
-            history: Arc::clone(&history),
-        },
-        move |update| {
-            if let Ok(sender) = sender.lock() {
-                let _ = sender.send((Instant::now(), update));
-            }
-        },
-    );
-    dictation.settings_changed(bench.hardware.clone());
-    // As in daily use, both models are warm before the first sentence.
-    let ready = Instant::now();
-    while !matches!(dictation.speech().status(), SpeechStatus::Ready { .. })
-        || matches!(
-            language.status(),
-            LanguageStatus::Stopped | LanguageStatus::Starting
-        )
-    {
-        ensure!(
-            ready.elapsed() < Duration::from_secs(240),
-            "the models did not load"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    std::thread::sleep(Duration::from_secs(3));
+    let live = Live::start(bench, config, desktop)?;
+    let (dictation, updates) = (&live.dictation, &live.updates);
 
     // Only now, to borrow the keyboard for as short as possible.
     let window = TestWindow::open()?;
@@ -170,8 +124,8 @@ pub fn dictation(bench: &Bench) -> Result<Verdict> {
         entry.final_text
     );
     std::thread::sleep(Duration::from_millis(1_300));
-    dictation.shutdown();
-    language.stop();
+    let history = Arc::clone(&live.history);
+    live.stop();
     check_words(bench, &entry.raw_text)?;
     let stored = history
         .lock()

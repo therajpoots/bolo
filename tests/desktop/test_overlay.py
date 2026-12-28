@@ -384,11 +384,11 @@ def test_designs(bolo):
         wait_for(f"the {design} shows itself", overlays, 15)
         time.sleep(1.2)
         [(_, _, width, _)] = overlays()
-        # The bar and the orb share a wide page; Bolo draws the mini itself.
+        # The bar and the orb are wide. Bolo draws the bar and the mini itself.
         check(f"and it is the {design}", (width > 400) == (design != "mini"), str(width))
         photograph(f"settings-{design}")
         goes_away("in the settings too")
-    check("the page of the bar and the orb is gone", not windows_called("Bolo status"))
+    check("nothing of the designs is left", not windows_called("Bolo status"))
 
     main.run("window.__TAURI__.core.invoke('window_action', { action: 'hide' }).then(() => true)")
     check("a closed window is kept for a moment", bolo.has_browser())

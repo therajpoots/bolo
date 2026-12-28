@@ -2,6 +2,12 @@
 
 The part about a version is also shown by Bolo before it installs that version, so it is written for people who use Bolo.
 
+## Next
+
+- *Assistant*: hold a second key and tell Bolo what to do, in Roman Urdu or English: "notepad kholo aur kal ki meeting ka agenda likho", "calculator kholo", "Lahore ka mausam search karo". It opens apps and web pages and writes text, and shows you what it will write before it does. Choose the key under *Settings → Assistant*. It uses the language model you already have, and works on Windows.
+- The bar no longer needs a browser on Windows. Bolo draws it itself, as it does the mini.
+- "Saadhe" is understood in every spelling: "saadhe teen hazaar" is 3,500, "saade nau baje" is 9:30.
+
 ## 0.4.1
 
 - Windows Search now finds Bolo when you type its name, and it is listed under *All apps* in the Start menu. Its entry there carries Bolo's own app ID, which Windows needs to treat it as an app. Bolo keeps that entry in order whenever it starts: it makes it again if it is missing, and points it to Bolo if you moved its folder.

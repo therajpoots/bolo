@@ -22,6 +22,7 @@ pub struct Config {
     pub version: u32,
     pub hotkeys: Hotkeys,
     pub audio: AudioConfig,
+    pub assistant: AssistantConfig,
     pub speech: SpeechConfig,
     pub llm: LlmConfig,
     pub network: NetworkConfig,
@@ -42,6 +43,7 @@ impl Default for Config {
             version: CONFIG_VERSION,
             hotkeys: Hotkeys::default(),
             audio: AudioConfig::default(),
+            assistant: AssistantConfig::default(),
             speech: SpeechConfig::default(),
             llm: LlmConfig::default(),
             network: NetworkConfig::default(),
@@ -53,6 +55,26 @@ impl Default for Config {
             active_mode: modes::CLEAN.into(),
             modes: modes::built_in(),
             vocabulary: Vocabulary::default(),
+        }
+    }
+}
+
+/// Commands instead of dictation, with the key in `hotkeys.assistant`. Bolo opens
+/// apps and web pages and writes text; it shows what it will write before it does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct AssistantConfig {
+    /// Open Notepad and write a draft there without asking first.
+    pub quick_drafts: bool,
+    /// Where a search goes. `{query}` stands for what is searched.
+    pub search: String,
+}
+
+impl Default for AssistantConfig {
+    fn default() -> Self {
+        Self {
+            quick_drafts: false,
+            search: crate::assistant::DEFAULT_SEARCH.into(),
         }
     }
 }
@@ -81,6 +103,8 @@ pub struct Hotkeys {
     pub next_mode: String,
     /// Pastes the last result again. Empty disables it.
     pub paste_last: String,
+    /// Hold it to give Bolo a command instead of dictating. Empty: no assistant.
+    pub assistant: String,
 }
 
 impl Default for Hotkeys {
@@ -91,6 +115,7 @@ impl Default for Hotkeys {
             behavior: HotkeyBehavior::Hold,
             next_mode: "Ctrl+Shift+M".into(),
             paste_last: String::new(),
+            assistant: String::new(),
         }
     }
 }

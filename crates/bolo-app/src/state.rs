@@ -362,10 +362,23 @@ impl AppState {
             &config.hotkeys.dictate,
             &config.hotkeys.next_mode,
             &config.hotkeys.paste_last,
+            &config.hotkeys.assistant,
         ] {
             if !shortcut.trim().is_empty() {
                 Shortcut::parse(shortcut).map_err(|problem| problem.to_string())?;
             }
+        }
+        let assistant = config.hotkeys.assistant.trim();
+        if !assistant.is_empty()
+            && [
+                &config.hotkeys.dictate,
+                &config.hotkeys.next_mode,
+                &config.hotkeys.paste_last,
+            ]
+            .iter()
+            .any(|other| other.trim() == assistant)
+        {
+            return Err("The assistant needs a key of its own.".into());
         }
         let before = self.config();
         config
@@ -484,7 +497,12 @@ impl AppState {
 
     pub fn release_shortcuts(&self) {
         if let Some(hotkeys) = lock(&self.hotkeys).as_ref() {
-            for action in [Action::Dictate, Action::NextMode, Action::PasteLast] {
+            for action in [
+                Action::Dictate,
+                Action::NextMode,
+                Action::PasteLast,
+                Action::Assistant,
+            ] {
                 let _ = hotkeys.bind(action, None);
             }
         }
@@ -498,6 +516,7 @@ impl AppState {
                 (Action::Dictate, &config.dictate),
                 (Action::NextMode, &config.next_mode),
                 (Action::PasteLast, &config.paste_last),
+                (Action::Assistant, &config.assistant),
             ] {
                 let shortcut = if text.trim().is_empty() {
                     Ok(None)

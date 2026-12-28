@@ -21,6 +21,22 @@
       ],
       "type": "object"
     },
+    "AssistantConfig": {
+      "description": "Commands instead of dictation, with the key in `hotkeys.assistant`. Bolo opens\napps and web pages and writes text; it shows what it will write before it does.",
+      "properties": {
+        "quick_drafts": {
+          "default": false,
+          "description": "Open Notepad and write a draft there without asking first.",
+          "type": "boolean"
+        },
+        "search": {
+          "default": "https://www.google.com/search?q={query}",
+          "description": "Where a search goes. `{query}` stands for what is searched.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "AudioConfig": {
       "properties": {
         "auto_stop_silence_ms": {
@@ -158,6 +174,11 @@
     },
     "Hotkeys": {
       "properties": {
+        "assistant": {
+          "default": "",
+          "description": "Hold it to give Bolo a command instead of dictating. Empty: no assistant.",
+          "type": "string"
+        },
         "behavior": {
           "$ref": "#/$defs/HotkeyBehavior",
           "default": "hold"
@@ -639,6 +660,13 @@
       "description": "Id of the mode used for the next dictation.",
       "type": "string"
     },
+    "assistant": {
+      "$ref": "#/$defs/AssistantConfig",
+      "default": {
+        "quick_drafts": false,
+        "search": "https://www.google.com/search?q={query}"
+      }
+    },
     "audio": {
       "$ref": "#/$defs/AudioConfig",
       "default": {
@@ -661,6 +689,7 @@
     "hotkeys": {
       "$ref": "#/$defs/Hotkeys",
       "default": {
+        "assistant": "",
         "behavior": "hold",
         "dictate": "RightCtrl",
         "next_mode": "Ctrl+Shift+M",

@@ -10,6 +10,7 @@ import { renderModels } from "./models.js";
 export const SECTIONS = [
   ["general", "General"],
   ["shortcuts", "Shortcuts"],
+  ["assistant", "Assistant"],
   ["microphone", "Microphone"],
   ["speech", "Speech"],
   ["rewriting", "Rewriting"],
@@ -81,6 +82,20 @@ function page(content, topics = []) {
       stops.forEach((stop) => stop());
     };
   };
+}
+
+/** A plan of the assistant, as the program describes it. */
+function planView({ summary, steps, refusal, asks, doubts }) {
+  if (steps.length === 0) {
+    return h("p", { class: "notice" }, refusal);
+  }
+  const texts = steps.filter((step) => step.action === "write").map((step) => step.text);
+  return [
+    h("p", {}, h("strong", {}, summary)),
+    texts.map((text) => h("pre", { class: "reading", dir: "auto" }, text)),
+    doubts.length > 0 && h("p", { class: "notice" }, doubts.join(" ")),
+    h("p", { class: "facts" }, asks ? "Bolo would show this and wait for the key." : "Bolo would do this right away."),
+  ];
 }
 
 const PAGES = {
@@ -168,6 +183,61 @@ const PAGES = {
           "Closing the window leaves Bolo next to the clock. This ends it.",
           button("Quit", () => call("window_action", { action: "quit" })),
         ),
+      ),
+    ];
+  }),
+
+  assistant: page((config, { quietly }) => {
+    const field = h("textarea", {
+      rows: 2,
+      "aria-label": "A command to try",
+      placeholder: "notepad kholo aur kal ki meeting ka agenda likho",
+      maxLength: 1000,
+    });
+    const answer = h("div", { class: "plan", "aria-live": "polite" });
+    const ask = button("Show the plan", async () => {
+      const text = field.value.trim() || field.placeholder;
+      ask.disabled = true;
+      fill(answer, h("p", { class: "quiet" }, "Working it out…"));
+      try {
+        const plan = await call("plan_assistant", { text });
+        fill(answer, planView(plan));
+      } catch (problem) {
+        fill(answer, h("p", { class: "problem" }, String(problem)));
+      }
+      ask.disabled = false;
+    });
+    return [
+      rows(
+        row(
+          "Key to hold",
+          "Hold it and say what Bolo should do, in Roman Urdu or English. There is no assistant until you choose a key; Caps Lock or F8 works well.",
+          shortcutButton("assistant"),
+        ),
+        row(
+          "Write Notepad drafts without asking",
+          "Otherwise Bolo shows what it will write first. Tap the key to do it, press Esc to stop, or hold the key and say something else.",
+          toggle("Write Notepad drafts without asking", config.assistant.quick_drafts, quietly("assistant.quick_drafts")),
+        ),
+      ),
+      h("h2", { class: "group" }, "What it can do"),
+      rows(
+        row("Open an app", "Any app of the Start menu: “open WhatsApp”, “calculator kholo”."),
+        row(
+          "Write",
+          "Into the app it just opened, or the one in front: “notepad kholo aur leave application likho”. Notepad, Word, Excel and the like get a new document; elsewhere the text goes where the cursor is.",
+        ),
+        row("Open a page or search the web", "In your browser: “youtube kholo”, “Lahore ka mausam search karo”."),
+        row("Nothing else", "Bolo never opens command lines, runs commands, or deletes, sends or buys anything."),
+      ),
+      h("h2", { class: "group" }, "Try a command"),
+      h(
+        "section",
+        { class: "assistant-try" },
+        h("p", { class: "quiet" }, "This only shows the plan. Nothing is opened or written."),
+        field,
+        h("div", { class: "buttons" }, ask),
+        answer,
       ),
     ];
   }),

@@ -173,13 +173,36 @@ impl LlmClient {
         lane: Lane,
         timeout: Duration,
     ) -> Result<Completion, LlmError> {
+        self.completion(messages, max_tokens, lane, timeout, None)
+    }
+
+    /// Constrain an assistant proposal on the server; the caller still validates it.
+    pub fn complete_json(
+        &self,
+        messages: &[Message],
+        max_tokens: u32,
+        lane: Lane,
+        timeout: Duration,
+        schema: &Value,
+    ) -> Result<Completion, LlmError> {
+        self.completion(messages, max_tokens, lane, timeout, Some(schema))
+    }
+
+    fn completion(
+        &self,
+        messages: &[Message],
+        max_tokens: u32,
+        lane: Lane,
+        timeout: Duration,
+        schema: Option<&Value>,
+    ) -> Result<Completion, LlmError> {
         let started = Instant::now();
         let (text, stop_reason, tokens_per_second) = match &self.endpoint {
             Endpoint::Ollama { model, .. } => {
                 if model.is_empty() {
                     return Err(LlmError::NoModelChosen);
                 }
-                let body = json!({
+                let mut body = json!({
                     "model": model,
                     "messages": messages,
                     "stream": false,
@@ -187,11 +210,14 @@ impl LlmClient {
                     "keep_alive": "20m",
                     "options": { "temperature": 0, "num_predict": max_tokens, "num_ctx": 8192 },
                 });
+                if let Some(schema) = schema {
+                    body["format"] = schema.clone();
+                }
                 let reply: OllamaReply = self.post("/api/chat", &body, timeout)?;
                 (reply.message.content, reply.done_reason, None)
             }
             Endpoint::LlamaCpp { .. } => {
-                let body = json!({
+                let mut body = json!({
                     "messages": messages,
                     "stream": false,
                     "temperature": 0,
@@ -200,6 +226,11 @@ impl LlmClient {
                     "id_slot": match lane { Lane::Dictation => 0, Lane::Background => 1 },
                     "chat_template_kwargs": { "enable_thinking": false },
                 });
+                if let Some(schema) = schema {
+                    body["response_format"] = json!({
+                        "type": "json_schema", "json_schema": { "name": "bolo_action", "strict": true, "schema": schema }
+                    });
+                }
                 let reply: ChatReply = self.post("/v1/chat/completions", &body, timeout)?;
                 let speed = reply.timings.speed();
                 let choice = reply.choices.into_iter().next().ok_or(LlmError::BadReply)?;

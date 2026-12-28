@@ -11,6 +11,7 @@ const LOOKS = {
   recording: "listening",
   transcribing: "working",
   rewriting: "working",
+  confirming: "working",
   done: "done",
   failed: "problem",
 };

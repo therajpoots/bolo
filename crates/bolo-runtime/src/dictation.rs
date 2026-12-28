@@ -7,12 +7,13 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use bolo_audio::capture::{Capture, Source};
 use bolo_audio::{recorder, samples_to_ms, AudioError};
+use bolo_core::assistant;
 use bolo_core::catalog::{self, Component};
 use bolo_core::config::{Config, HotkeyBehavior, InsertMethod};
 use bolo_core::hardware::Hardware;
@@ -26,6 +27,7 @@ use bolo_engine::Device;
 use bolo_platform::{Action, AppInfo, Desktop, HotkeyEvent, InsertOptions, PlatformError};
 use serde::Serialize;
 
+use crate::assistant::Hand;
 use crate::boost::MicrophoneBoost;
 use crate::cue::{self, Cue};
 use crate::language::LanguageService;
@@ -49,6 +51,10 @@ const HOLD_BACK: usize = 2 * bolo_audio::SAMPLE_RATE as usize;
 const CHECK_PLACE: Duration = Duration::from_secs(5);
 /// How often a full graphics card is looked at again.
 const LOOK_FOR_ROOM: Duration = Duration::from_secs(30);
+/// So long the assistant waits for the user to agree with what it will write.
+const CONFIRM: Duration = Duration::from_secs(25);
+/// Planning a command and writing a draft takes longer than fixing a sentence.
+const PLAN_TIME: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,6 +65,8 @@ pub enum Stage {
     Recording,
     Transcribing,
     Rewriting,
+    /// The assistant shows what it will write and waits for the key or Escape.
+    Confirming,
     Done,
     /// Nothing was inserted, on purpose or because nothing was said.
     Dismissed,
@@ -120,6 +128,78 @@ pub struct Services {
 
 type Observer = Arc<dyn Fn(Update) + Send + Sync>;
 
+/// What becomes of the words.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Purpose {
+    #[default]
+    Dictation,
+    /// They are a command for the assistant.
+    Command,
+}
+
+/// Whether the user agrees with a plan of the assistant.
+#[derive(Default)]
+struct Consent {
+    state: Mutex<ConsentState>,
+    changed: Condvar,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum ConsentState {
+    #[default]
+    NotAsked,
+    Asked,
+    Answered(bool),
+}
+
+impl Consent {
+    fn is_asked(&self) -> bool {
+        *self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) == ConsentState::Asked
+    }
+
+    /// The answer, if somebody waits for one.
+    fn give(&self, yes: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *state == ConsentState::Asked {
+            *state = ConsentState::Answered(yes);
+            self.changed.notify_all();
+        }
+    }
+
+    /// Wait for the answer. No answer in `time`, or when `is_over`, is a no.
+    fn ask(&self, time: Duration, is_over: impl Fn() -> bool) -> bool {
+        let end = Instant::now() + time;
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *state = ConsentState::Asked;
+        loop {
+            if let ConsentState::Answered(yes) = *state {
+                *state = ConsentState::NotAsked;
+                return yes;
+            }
+            if is_over() || Instant::now() >= end {
+                *state = ConsentState::NotAsked;
+                return false;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, Duration::from_millis(80))
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+    }
+}
+
+/// The mode the assistant has for the overlay and the history. It is not one of
+/// the user's modes.
+fn assistant_mode() -> Mode {
+    Mode {
+        id: "assistant".into(),
+        name: "Assistant".into(),
+        kind: ModeKind::Rewrite,
+        ..Mode::default()
+    }
+}
+
 /// Handle to the dictation thread.
 pub struct Dictation {
     inputs: Sender<Input>,
@@ -138,11 +218,13 @@ impl Dictation {
         });
         let recording = Arc::new(AtomicBool::new(false));
         let abandoned = Arc::new(AtomicU64::new(0));
+        let consent = Arc::new(Consent::default());
         let finisher = start_finisher(
             &services,
             Arc::clone(&observer),
             Arc::clone(&recording),
             Arc::clone(&abandoned),
+            Arc::clone(&consent),
             inputs.clone(),
         );
         let machine = Machine {
@@ -154,6 +236,8 @@ impl Dictation {
             inputs: inputs.clone(),
             recording,
             abandoned,
+            consent,
+            purpose: Purpose::default(),
             keys: KeyLogic::default(),
             armed: None,
             early: Vec::new(),
@@ -244,6 +328,8 @@ enum Decision {
     /// Wait and see whether the key stays down.
     Arm,
     Disarm,
+    /// A tap that says yes to the plan of the assistant.
+    Agree,
     Start,
     Stop,
     Discard,
@@ -255,9 +341,21 @@ enum Decision {
 struct KeyLogic {
     pressed_at: Option<Instant>,
     hands_free: bool,
+    /// The assistant waited for an answer when the key went down. A tap says yes;
+    /// who holds the key wants something else instead.
+    is_answer: bool,
 }
 
 impl KeyLogic {
+    /// The key must be down this long to count as held.
+    fn patience(&self) -> Duration {
+        if self.is_answer {
+            TAP
+        } else {
+            HOLD
+        }
+    }
+
     fn decide(
         &mut self,
         event: HotkeyEvent,
@@ -273,12 +371,13 @@ impl KeyLogic {
             HotkeyEvent::Pressed(_) => {
                 self.pressed_at = Some(now);
                 self.hands_free = behavior == HotkeyBehavior::Toggle;
-                if behavior == HotkeyBehavior::Hold {
+                if behavior == HotkeyBehavior::Hold || self.is_answer {
                     Decision::Arm
                 } else {
                     Decision::Start
                 }
             }
+            HotkeyEvent::Released(_) if phase == Phase::Armed && self.is_answer => Decision::Agree,
             _ if phase == Phase::Armed => Decision::Disarm,
             _ if phase == Phase::Idle || self.hands_free => Decision::Nothing,
             HotkeyEvent::Released(_) if behavior == HotkeyBehavior::Smart && held < TAP => {
@@ -296,6 +395,7 @@ impl KeyLogic {
 /// One recording on its way to becoming text.
 struct Take {
     id: u64,
+    purpose: Purpose,
     mode: Mode,
     app: Option<AppInfo>,
     audio: Vec<f32>,
@@ -317,6 +417,7 @@ struct Take {
 
 struct FinishJob {
     id: u64,
+    purpose: Purpose,
     mode: Mode,
     app: Option<AppInfo>,
     heard: String,
@@ -337,6 +438,10 @@ struct Machine {
     /// Shared with the finisher: what is older than this number is not wanted
     /// any more.
     abandoned: Arc<AtomicU64>,
+    /// Shared with the finisher, which may wait for the user's answer.
+    consent: Arc<Consent>,
+    /// What the recording that runs, or the next one, is for.
+    purpose: Purpose,
     keys: KeyLogic,
     /// Since when the key is down without being held long enough yet.
     armed: Option<Instant>,
@@ -408,6 +513,7 @@ impl Machine {
             Input::Hotkey(event) => self.on_key(event),
             Input::Toggle if self.is_recording() => self.stop(),
             Input::Toggle => {
+                self.purpose = Purpose::Dictation;
                 self.keys.hands_free = true;
                 self.start();
             }
@@ -437,12 +543,30 @@ impl Machine {
             | HotkeyEvent::Interrupted(action) => action,
         };
         match action {
-            Action::Dictate => {
+            Action::Dictate | Action::Assistant => {
+                let purpose = if action == Action::Assistant {
+                    Purpose::Command
+                } else {
+                    Purpose::Dictation
+                };
+                let is_busy = self.is_recording() || self.armed.is_some();
+                if is_busy && self.purpose != purpose {
+                    // Each key ends only what it began.
+                    return;
+                }
+                if matches!(event, HotkeyEvent::Pressed(_)) {
+                    self.purpose = purpose;
+                    self.keys.is_answer = purpose == Purpose::Command && self.consent.is_asked();
+                }
                 let behavior = self.config().hotkeys.behavior;
                 match self.keys.decide(event, behavior, self.phase(), Instant::now()) {
                     Decision::Nothing => {}
                     Decision::Arm => self.arm(),
                     Decision::Disarm => self.disarm(),
+                    Decision::Agree => {
+                        self.disarm();
+                        self.consent.give(true);
+                    }
                     Decision::Start => self.start(),
                     Decision::Stop => self.stop(),
                     Decision::Discard => self.cancel(""),
@@ -452,7 +576,10 @@ impl Machine {
                     }
                 }
             }
-            Action::Cancel if matches!(event, HotkeyEvent::Pressed(_)) => self.cancel(""),
+            Action::Cancel if matches!(event, HotkeyEvent::Pressed(_)) => {
+                self.consent.give(false);
+                self.cancel("");
+            }
             Action::PasteLast if matches!(event, HotkeyEvent::Pressed(_)) => self.paste_last(),
             // Changing the mode is up to the app, which owns the settings.
             _ => {}
@@ -473,6 +600,15 @@ impl Machine {
         let _ = self.speech.prepare();
         self.prepare_language(config.mode_for_app(None));
         self.report_speech();
+    }
+
+    /// Have the language model ready for what the words are for.
+    fn prepare_for(&self, purpose: Purpose, mode: &Mode) {
+        match purpose {
+            Purpose::Dictation => self.prepare_language(mode),
+            Purpose::Command if self.speech.is_loading() => {}
+            Purpose::Command => self.services.language.prepare(assistant::preamble()),
+        }
     }
 
     /// Have the language model ready for `mode`, if it needs one. The speech
@@ -567,15 +703,19 @@ impl Machine {
         self.armed = None;
         let config = self.config();
         let app = self.services.desktop.foreground_app();
-        let mode = config
-            .mode_for_app(app.as_ref().map(|app| app.executable.as_str()))
-            .clone();
+        let purpose = self.purpose;
+        let mode = match purpose {
+            Purpose::Command => assistant_mode(),
+            Purpose::Dictation => config
+                .mode_for_app(app.as_ref().map(|app| app.executable.as_str()))
+                .clone(),
+        };
         self.stage(Stage::Starting, &mode.name, "");
         if let Err(problem) = self.speech.prepare() {
             self.fail(&mode.name, problem);
             return;
         }
-        self.prepare_language(&mode);
+        self.prepare_for(purpose, &mode);
         if let Err(problem) = self.open_microphone(config.audio.microphone.clone()) {
             self.fail(&mode.name, problem.to_string());
             return;
@@ -597,6 +737,7 @@ impl Machine {
         }
         self.takes.push_back(Take {
             id,
+            purpose,
             app,
             loudest: loudest(&audio),
             audio,
@@ -794,7 +935,7 @@ impl Machine {
             Event::Loaded { .. } => {
                 self.report_speech();
                 match self.takes.back() {
-                    Some(take) => self.prepare_language(&take.mode),
+                    Some(take) => self.prepare_for(take.purpose, &take.mode),
                     None => self.prepare_language(self.config().mode_for_app(None)),
                 }
             }
@@ -891,6 +1032,7 @@ impl Machine {
         }
         let _ = self.finisher.send(FinishJob {
             id: take.id,
+            purpose: take.purpose,
             mode: take.mode,
             app: take.app,
             heard,
@@ -914,7 +1056,10 @@ impl Machine {
     }
 
     fn tick(&mut self) {
-        if self.armed.is_some_and(|since| since.elapsed() >= HOLD) {
+        if self
+            .armed
+            .is_some_and(|since| since.elapsed() >= self.keys.patience())
+        {
             self.start();
         }
         let config = self.config();
@@ -989,6 +1134,7 @@ fn start_finisher(
     observer: Observer,
     recording: Arc<AtomicBool>,
     abandoned: Arc<AtomicU64>,
+    consent: Arc<Consent>,
     inputs: Sender<Input>,
 ) -> Sender<FinishJob> {
     let (jobs, inbox) = mpsc::channel::<FinishJob>();
@@ -1001,14 +1147,20 @@ fn start_finisher(
         observer,
         recording,
         abandoned,
+        consent,
     };
     let _ = std::thread::Builder::new()
         .name("bolo-finisher".into())
         .spawn(move || {
             while let Ok(job) = inbox.recv() {
-                let text = finisher.finish(job);
-                if inputs.send(Input::Finished { text }).is_err() {
-                    return;
+                let text = match job.purpose {
+                    Purpose::Dictation => Some(finisher.finish(job)),
+                    Purpose::Command => finisher.assist(job),
+                };
+                if let Some(text) = text {
+                    if inputs.send(Input::Finished { text }).is_err() {
+                        return;
+                    }
                 }
             }
         });
@@ -1024,6 +1176,7 @@ struct Finisher {
     observer: Observer,
     recording: Arc<AtomicBool>,
     abandoned: Arc<AtomicU64>,
+    consent: Arc<Consent>,
 }
 
 impl Finisher {
@@ -1126,6 +1279,95 @@ impl Finisher {
             prompt::preamble(mode, &config.vocabulary, config.llm.strict),
         );
         outcome.text
+    }
+
+    /// A command: the language model proposes a few steps, the user sees what
+    /// would be written, and Bolo carries them out. Returns what was written.
+    fn assist(&self, job: FinishJob) -> Option<String> {
+        let config = self
+            .config
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let name = job.mode.name.clone();
+        let said = config.vocabulary.apply(job.heard.trim());
+        self.stage(Stage::Rewriting, &name, String::new());
+        let planned = if self.is_abandoned(job.id) {
+            Err(String::new())
+        } else {
+            let _hold = self.language.hold(true);
+            match self.language.client(PLAN_TIME) {
+                Ok(client) => assistant::plan(&client, &said, PLAN_TIME),
+                Err(problem) => Err(format!("The assistant needs the language model: {problem}.")),
+            }
+        };
+        let is_gone = || self.is_abandoned(job.id) || self.recording.load(Ordering::SeqCst);
+
+        // What it is about to do, and all that it writes.
+        let mut summary = String::new();
+        let mut draft = None;
+        let mut is_written = false;
+        let (stage, message) = match planned {
+            _ if self.is_abandoned(job.id) => (Stage::Dismissed, String::new()),
+            Err(problem) => (Stage::Failed, problem),
+            Ok(plan) if plan.steps.is_empty() => (Stage::Dismissed, plan.refusal.unwrap_or_default()),
+            Ok(plan) => {
+                summary = assistant::describe(&plan);
+                draft = assistant::text_of(&plan.steps);
+                let may_go = !assistant::asks_first(&plan, config.assistant.quick_drafts) || {
+                    self.stage(Stage::Confirming, &name, assistant::question(&plan));
+                    self.consent.ask(CONFIRM, is_gone)
+                };
+                let hand = Hand {
+                    desktop: self.desktop.as_ref(),
+                    config: &config,
+                    report: &|text| self.stage(Stage::Rewriting, &name, text),
+                    is_stopped: &|| self.is_abandoned(job.id),
+                };
+                if !may_go {
+                    (Stage::Dismissed, "Nothing was done.".into())
+                } else {
+                    match hand.carry_out(&plan) {
+                        Ok(remark) => {
+                            is_written = true;
+                            (Stage::Done, remark)
+                        }
+                        Err(problem) if self.is_abandoned(job.id) => (Stage::Dismissed, problem),
+                        Err(problem) => (Stage::Failed, problem),
+                    }
+                }
+            }
+        };
+
+        let mut entry = Entry::new(EntryKind::Dictation);
+        entry.mode = name.clone();
+        entry.app = job.app.map(|app| app.executable).unwrap_or_default();
+        entry.raw_text = job.heard;
+        // The draft is there even if it was turned down or could not be written.
+        entry.final_text = match &draft {
+            Some(draft) => format!("{summary}\n\n{draft}"),
+            None if summary.is_empty() => said,
+            None => summary,
+        };
+        entry.title = title(&entry.final_text);
+        entry.model = job.model;
+        entry.duration_ms = samples_to_ms(job.audio.len());
+        entry.speech_ms = job.speech_ms;
+        entry.notice = message.clone();
+        if config.history.enabled {
+            let mut history = self
+                .history
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            entry.id = history.add(&entry, &[]).unwrap_or(0);
+            let _ = history.delete_older_than(config.history.keep_days);
+        }
+        let is_wanted = !self.is_abandoned(job.id);
+        self.stage(stage, &name, if is_wanted { message } else { String::new() });
+        (self.observer)(Update::Finished {
+            entry: Box::new(entry),
+        });
+        draft.filter(|_| is_written)
     }
 
     /// Put the text where the cursor is. Returns what to say about it.
@@ -1293,6 +1535,72 @@ mod tests {
             play(HotkeyBehavior::Smart, &[(0, PRESS), (4_000, INTERRUPT)]),
             [Decision::Start, Decision::Stop]
         );
+    }
+
+    #[test]
+    fn a_plan_waits_for_the_key_and_gives_up_by_itself() {
+        let consent = Arc::new(Consent::default());
+        consent.give(true);
+        let asked = Arc::clone(&consent);
+        let waiting = std::thread::spawn(move || asked.ask(Duration::from_secs(5), || false));
+        while !consent.is_asked() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        consent.give(true);
+        assert!(waiting.join().unwrap());
+        assert!(!consent.is_asked());
+        let begun = Instant::now();
+        assert!(
+            !consent.ask(Duration::from_millis(120), || false),
+            "no answer is a no"
+        );
+        assert!(begun.elapsed() >= Duration::from_millis(120));
+        assert!(
+            !consent.ask(Duration::from_secs(5), || true),
+            "a new recording ends it"
+        );
+        assert!(!consent.is_asked());
+    }
+
+    #[test]
+    fn a_tap_answers_the_assistant_and_a_held_key_says_something_else() {
+        for behavior in [
+            HotkeyBehavior::Hold,
+            HotkeyBehavior::Smart,
+            HotkeyBehavior::Toggle,
+        ] {
+            let mut keys = KeyLogic {
+                is_answer: true,
+                ..KeyLogic::default()
+            };
+            let begun = Instant::now();
+            let after = |milliseconds| begun + Duration::from_millis(milliseconds);
+            assert_eq!(
+                keys.decide(PRESS, behavior, Phase::Idle, begun),
+                Decision::Arm,
+                "it does not listen yet"
+            );
+            assert_eq!(
+                keys.decide(RELEASE, behavior, Phase::Armed, after(120)),
+                Decision::Agree
+            );
+            assert_eq!(
+                keys.decide(INTERRUPT, behavior, Phase::Armed, after(120)),
+                Decision::Disarm,
+                "Ctrl+C is no answer"
+            );
+            // Longer than its patience, so it listens by now.
+            assert!(keys.patience() > HOLD);
+            let ends_it = if behavior == HotkeyBehavior::Toggle {
+                Decision::Nothing
+            } else {
+                Decision::Stop
+            };
+            assert_eq!(
+                keys.decide(RELEASE, behavior, Phase::Recording, after(2_000)),
+                ends_it
+            );
+        }
     }
 
     #[test]

@@ -59,6 +59,8 @@ pub enum Action {
     PasteLast,
     /// Escape, bound only while Bolo shows something above the other windows.
     Cancel,
+    /// Held like the key for dictating, but what is said is a command.
+    Assistant,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +73,8 @@ pub enum HotkeyEvent {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppInfo {
+    /// Tells the windows of a desktop apart, as long as they exist.
+    pub window: isize,
     /// Executable file name, such as `slack.exe`.
     pub executable: String,
     pub title: String,
@@ -80,6 +84,14 @@ pub struct AppInfo {
     pub is_bolo: bool,
     /// Left, top, width and height in physical pixels.
     pub bounds: (i32, i32, i32, i32),
+}
+
+/// An app the user can start, as the Start menu lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledApp {
+    pub name: String,
+    /// What the system knows it by; only [`Desktop::launch`] uses it.
+    pub id: String,
 }
 
 /// What became of Bolo's entry in the Start menu, through which Windows Search
@@ -171,6 +183,34 @@ pub trait Desktop: Send + Sync {
 
     /// Leave `text` on the clipboard.
     fn copy(&self, text: &str) -> Result<()>;
+
+    /// The apps of the Start menu.
+    fn installed_apps(&self) -> Vec<InstalledApp> {
+        Vec::new()
+    }
+
+    /// Start an app from that list. If a text follows, it begins with an empty
+    /// document, where it can be told to.
+    fn launch(&self, _app: &InstalledApp, _for_text: bool) -> Result<()> {
+        Err(PlatformError::Other(
+            "Bolo opens apps only on Windows so far.".into(),
+        ))
+    }
+
+    /// The windows of apps, the front one first.
+    fn windows(&self) -> Vec<AppInfo> {
+        Vec::new()
+    }
+
+    /// Bring one of them to the front.
+    fn bring_forward(&self, _window: &AppInfo) {}
+
+    /// Press a combination of keys, such as Ctrl+N, in the app in front.
+    fn press(&self, _shortcut: &Shortcut) -> Result<()> {
+        Err(PlatformError::Other(
+            "Bolo presses keys only on Windows so far.".into(),
+        ))
+    }
 
     fn is_administrator(&self) -> bool {
         false

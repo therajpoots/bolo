@@ -353,6 +353,12 @@ h2.group:first-child {
   -webkit-line-clamp: 3;
 }
 
+/* What the assistant asks has to be read to the end. */
+.recorder[data-stage="confirming"] .recorder-text p {
+  color: var(--ink);
+  -webkit-line-clamp: none;
+}
+
 .recorder-head time {
   color: var(--ink-2);
   font: 500 15px/1 var(--display);
@@ -1129,4 +1135,39 @@ textarea.long {
 
 .setup-foot progress ~ .button {
   justify-self: end;
+}
+
+/* ---- The assistant in the settings --------------------------------------- */
+
+.assistant-try {
+  display: grid;
+  gap: 10px;
+  padding: 4px 0 12px;
+}
+
+.assistant-try textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.plan:empty {
+  display: none;
+}
+
+.plan {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--well);
+}
+
+.plan pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--raised);
+  font-family: inherit;
+  white-space: pre-wrap;
 }

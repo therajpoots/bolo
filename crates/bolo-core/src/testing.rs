@@ -7,13 +7,20 @@ use std::time::Duration;
 /// Answer every request with the same status line and body after `delay`.
 /// Returns the server's address.
 pub fn serve(status: &'static str, body: impl Into<String>, delay: Duration) -> String {
+    serve_in_turn(status, vec![body.into()], delay)
+}
+
+/// The same with a body for each request. The last one stays.
+pub fn serve_in_turn(status: &'static str, bodies: Vec<String>, delay: Duration) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let body = body.into();
     std::thread::spawn(move || {
+        let mut turn = 0;
         while let Ok((mut stream, _)) = listener.accept() {
             read_request(&mut stream);
             std::thread::sleep(delay);
+            let body = &bodies[turn.min(bodies.len() - 1)];
+            turn += 1;
             let _ = write!(
                 stream,
                 "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\

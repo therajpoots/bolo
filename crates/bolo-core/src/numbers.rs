@@ -79,7 +79,13 @@ const TIMES: &[(f64, &[&str], &[&str])] = &[
 ];
 
 const SHIFTS: &[(f64, &[&str], &[&str])] = &[
-    (0.5, &[], &["sarhe", "saarhe"]),
+    (
+        0.5,
+        &[],
+        &[
+            "sarhe", "saarhe", "sarhay", "sadhe", "saadhe", "sadhay", "saade", "saday",
+        ],
+    ),
     (0.25, &[], &["sawa"]),
     (-0.25, &[], &["pone", "paune"]),
 ];
@@ -169,8 +175,8 @@ fn value<S: AsRef<str>>(words: &[S]) -> Option<f64> {
         }
     }
     match (current, shift) {
-        // "sawa baje" is a quarter past one.
-        (None, Some(amount)) if total == 0.0 => Some(1.0 + amount),
+        // "sawa baje" is a quarter past one. Half past one has a word of its own.
+        (None, Some(amount)) if total == 0.0 && amount < 0.5 => Some(1.0 + amount),
         (_, Some(_)) => None,
         (current, None) => Some(total + current.unwrap_or_default()),
     }
@@ -347,6 +353,10 @@ mod tests {
             ("50 hazar ya 1 lakh", "50000 ya 100000"),
             ("dedh baje ya pone do baje", "1:30 baje ya 1:45 baje"),
             ("bara baje bhej do sau rupay", "12 baje bhej do 100 rupay"),
+            ("kharcha sadhe teen hazaar", "kharcha 3500"),
+            ("saadhe chaar baje aana", "4:30 baje aana"),
+            ("parson saade nau baje", "parson 9:30 baje"),
+            ("bilkul saade kapray", "bilkul saade kapray"),
         ] {
             assert_eq!(to_digits(spoken), expected);
         }

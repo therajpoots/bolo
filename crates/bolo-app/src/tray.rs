@@ -119,6 +119,7 @@ pub fn show_stage(app: &AppHandle, stage: Stage) {
         let text = match stage {
             Stage::Recording => "Bolo: listening".to_owned(),
             Stage::Transcribing | Stage::Rewriting => "Bolo: writing".to_owned(),
+            Stage::Confirming => "Bolo: waiting for your answer".to_owned(),
             _ => tooltip(&app.state::<Arc<AppState>>().config()),
         };
         let _ = tray.set_tooltip(Some(text));

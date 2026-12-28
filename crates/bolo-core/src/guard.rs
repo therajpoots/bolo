@@ -400,9 +400,13 @@ fn digit_groups(text: &str) -> Vec<String> {
 /// A number in `written` that neither the speech nor the context contains.
 /// Spoken number words count as well: "teen baje" allows a 3.
 fn invented_number(source: &str, written: &str) -> Option<String> {
+    invented_numbers(source, written).into_iter().next()
+}
+
+fn invented_numbers(source: &str, written: &str) -> Vec<String> {
     let said = words(source);
     if said.iter().any(|word| VAGUE_NUMBERS.contains(&word.as_str())) {
-        return None;
+        return Vec::new();
     }
     let mut values = numbers::values(&said);
     for (value, names) in ORDINALS {
@@ -413,20 +417,34 @@ fn invented_number(source: &str, written: &str) -> Option<String> {
     numbers_not_said(source, written)
         .into_iter()
         // "8 baje" may become 8:00.
-        .find(|number| !values.contains(number) && number != "00")
+        .filter(|number| !values.contains(number) && number != "00")
+        .collect()
+}
+
+/// Every number, weekday and month in `written` that `source` does not have.
+pub(crate) fn not_said(source: &str, written: &str) -> Vec<String> {
+    let mut not_said = invented_numbers(source, written);
+    let dates = calendar::not_said(&words(source), &words(written));
+    not_said.extend(dates.into_iter().map(str::to_owned));
+    not_said
 }
 
 /// Digits that were said but are missing in `written`, where they may also stand
 /// as words.
 fn lost_number(spoken: &str, written: &str) -> Option<String> {
+    lost_numbers(spoken, written).into_iter().next()
+}
+
+pub(crate) fn lost_numbers(spoken: &str, written: &str) -> Vec<String> {
     let words = words(written);
     if words.iter().any(|word| VAGUE_NUMBERS.contains(&word.as_str())) {
-        return None;
+        return Vec::new();
     }
     let values = numbers::values(&words);
     numbers_not_said(written, spoken)
         .into_iter()
-        .find(|number| !values.contains(number))
+        .filter(|number| !values.contains(number))
+        .collect()
 }
 
 /// Without its "not", a sentence says the opposite.

@@ -10,6 +10,7 @@
 //!                     dictating)
 //! ```
 
+pub mod assistant;
 pub mod batch;
 pub mod boost;
 pub mod cue;

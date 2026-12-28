@@ -1,6 +1,6 @@
 //! What shows above the other windows that Bolo listens and works. The user
-//! chooses Bar, Orb or Mini. Bar and Orb share one page. On Windows Bolo draws
-//! Mini itself, without a webview. Other platforms reuse the same page for Mini.
+//! chooses Bar, Orb or Mini. On Windows Bolo draws Bar and Mini itself, without a
+//! webview; only the orb is a page. Other systems show all three with the page.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,6 +12,7 @@ use bolo_runtime::dictation::{Stage, Update};
 use tauri::window::Color;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
+use crate::bar::{self, Bar};
 use crate::mini::{Look, Mini, Place};
 use crate::state::{lock, AppState};
 use crate::windows;
@@ -25,11 +26,14 @@ const LEAVE: Duration = Duration::from_millis(260);
 const DONE: Duration = Duration::from_millis(420);
 /// A message stays this long.
 const READING: Duration = Duration::from_millis(3_600);
+/// As long as the assistant waits for an answer, see `CONFIRM` in dictation.rs.
+const QUESTION: Duration = Duration::from_millis(25_000);
 /// As long as `demonstrate` in overlay.js.
 const DEMONSTRATION: Duration = Duration::from_millis(4_000);
 
 pub struct Overlay {
     mini: Mini,
+    bar: Bar,
     /// Counts what the page is told to show, so only the latest one sends it away.
     turn: AtomicU64,
     is_loaded: AtomicBool,
@@ -43,17 +47,21 @@ pub struct Overlay {
 struct OnScreen {
     page: bool,
     mini: bool,
+    bar: bool,
 }
 
 impl Overlay {
     pub fn new(app: &AppHandle) -> Self {
-        let app = app.clone();
-        Self {
-            mini: Mini::start(move |is_shown| {
+        let tell = |app: AppHandle, change: fn(&mut OnScreen, bool)| {
+            move |is_shown: bool| {
                 set_on_screen(&app.state::<Arc<AppState>>(), |on_screen| {
-                    on_screen.mini = is_shown
+                    change(on_screen, is_shown);
                 });
-            }),
+            }
+        };
+        Self {
+            mini: Mini::start(tell(app.clone(), |on_screen, is_shown| on_screen.mini = is_shown)),
+            bar: Bar::start(tell(app.clone(), |on_screen, is_shown| on_screen.bar = is_shown)),
             turn: AtomicU64::new(0),
             is_loaded: AtomicBool::new(false),
             is_awaited: AtomicBool::new(false),
@@ -66,12 +74,21 @@ impl Overlay {
 fn set_on_screen(state: &AppState, change: impl FnOnce(&mut OnScreen)) {
     let mut on_screen = lock(&state.overlay.on_screen);
     change(&mut on_screen);
-    state.watch_escape(on_screen.page || on_screen.mini);
+    state.watch_escape(on_screen.page || on_screen.mini || on_screen.bar);
 }
 
 /// Whether Bolo draws the chosen design itself, without a page.
 fn is_drawn(interface: &InterfaceConfig) -> bool {
-    pane::IS_AVAILABLE && interface.overlay_design == OverlayDesign::Mini
+    pane::IS_AVAILABLE && matches!(interface.overlay_design, OverlayDesign::Mini | OverlayDesign::Bar)
+}
+
+/// What the bar says it makes of the words.
+fn mode_name(state: &AppState) -> String {
+    let config = state.config();
+    config
+        .mode(&config.active_mode)
+        .map(|mode| mode.name.clone())
+        .unwrap_or_default()
 }
 
 fn place(interface: &InterfaceConfig) -> Place {
@@ -114,6 +131,8 @@ pub fn prepare(state: &Arc<AppState>) -> tauri::Result<()> {
 
 /// The user has chosen another design: the other one goes at once.
 pub fn change_design(state: &Arc<AppState>) {
+    state.overlay.mini.vanish();
+    state.overlay.bar.vanish();
     if is_drawn(&state.interface()) {
         state.overlay.is_loaded.store(false, Ordering::SeqCst);
         if let Some(page) = state.app.get_webview_window(PAGE) {
@@ -121,7 +140,6 @@ pub fn change_design(state: &Arc<AppState>) {
         }
         set_on_screen(state, |on_screen| on_screen.page = false);
     } else {
-        state.overlay.mini.vanish();
         let _ = prepare(state);
         state.adopt_helpers();
     }
@@ -139,13 +157,28 @@ pub fn on_loaded(state: &Arc<AppState>) {
 pub fn follow(state: &Arc<AppState>, update: &Update) {
     let interface = state.interface();
     if is_drawn(&interface) {
-        draw(&state.overlay.mini, update, place(&interface));
+        let place = place(&interface);
+        match interface.overlay_design {
+            OverlayDesign::Bar => draw_bar(&state.overlay.bar, update, place, interface.live_preview),
+            _ => draw(&state.overlay.mini, update, place),
+        }
     } else if let Update::Stage { stage, message, .. } = update {
         // The page hears for itself what happens. It only has to be seen.
-        let (owner, stage, has_message) = (Arc::clone(state), *stage, !message.is_empty());
+        let (owner, stage) = (Arc::clone(state), *stage);
+        let reading = (!message.is_empty()).then(|| reading(message));
         let _ = state
             .app
-            .run_on_main_thread(move || follow_with_page(&owner, stage, has_message));
+            .run_on_main_thread(move || follow_with_page(&owner, stage, reading));
+    }
+}
+
+/// How long a message stays that ends a dictation: "Nothing was heard." is read
+/// sooner than why the assistant cannot do something.
+fn reading(message: &str) -> Duration {
+    if message.chars().count() > 40 {
+        READING
+    } else {
+        READING / 2
     }
 }
 
@@ -166,12 +199,16 @@ fn draw(mini: &Mini, update: &Update, place: Place) {
             mini.change(Look::Working);
             say(Look::Note, READING);
         }
+        Stage::Confirming => {
+            mini.change(Look::Working);
+            say(Look::Note, QUESTION);
+        }
         Stage::Done => {
             say(Look::Note, READING);
             mini.finish(DONE);
         }
         Stage::Dismissed | Stage::Idle => {
-            say(Look::Note, READING / 2);
+            say(Look::Note, reading(message));
             mini.finish(Duration::ZERO);
         }
         Stage::Failed => {
@@ -181,14 +218,61 @@ fn draw(mini: &Mini, update: &Update, place: Place) {
     }
 }
 
+fn draw_bar(bar: &Bar, update: &Update, place: Place, live_preview: bool) {
+    let (stage, mode, message) = match update {
+        Update::Level {
+            level,
+            seconds,
+            boost,
+        } => return bar.level(*level, *seconds, *boost),
+        Update::Preview { text } if live_preview => return bar.hear(text),
+        Update::Stage {
+            stage, mode, message, ..
+        } => (*stage, mode, message.as_str()),
+        _ => return,
+    };
+    let say = |look, time| {
+        if !message.is_empty() {
+            bar.say(message, look, time, place);
+        }
+    };
+    match stage {
+        Stage::Starting | Stage::Recording => bar.appear(place, mode),
+        Stage::Transcribing | Stage::Rewriting => {
+            bar.change(bar::Look::Working);
+            say(bar::Look::Note, READING);
+        }
+        Stage::Confirming => {
+            bar.change(bar::Look::Working);
+            say(bar::Look::Question, QUESTION);
+        }
+        Stage::Done => {
+            if message.is_empty() {
+                bar.change(bar::Look::Done);
+            }
+            say(bar::Look::Note, READING);
+            bar.finish(DONE);
+        }
+        Stage::Dismissed | Stage::Idle => {
+            say(bar::Look::Note, reading(message));
+            bar.finish(Duration::ZERO);
+        }
+        Stage::Failed => {
+            say(bar::Look::Problem, READING * 2);
+            bar.finish(Duration::ZERO);
+        }
+    }
+}
+
 /// Runs on the main thread, like everything that shows or hides the page.
-fn follow_with_page(state: &AppState, stage: Stage, has_message: bool) {
+/// `reading` is how long its message stays, if there is one.
+fn follow_with_page(state: &AppState, stage: Stage, reading: Option<Duration>) {
     state.overlay.turn.fetch_add(1, Ordering::SeqCst);
     match stage {
-        Stage::Starting | Stage::Recording => show(state),
+        Stage::Starting | Stage::Recording | Stage::Confirming => show(state),
         Stage::Transcribing | Stage::Rewriting => {}
-        Stage::Done => hide_after(state, if has_message { READING } else { DONE }),
-        Stage::Dismissed => hide_after(state, if has_message { READING / 2 } else { Duration::ZERO }),
+        Stage::Done => hide_after(state, reading.map_or(DONE, |_| READING)),
+        Stage::Dismissed => hide_after(state, reading.unwrap_or_default()),
         Stage::Failed => {
             show(state);
             hide_after(state, READING * 2);
@@ -201,7 +285,11 @@ fn follow_with_page(state: &AppState, stage: Stage, has_message: bool) {
 pub fn note(state: &Arc<AppState>, text: String, time: Duration) {
     let interface = state.interface();
     if is_drawn(&interface) {
-        state.overlay.mini.say(&text, Look::Note, time, place(&interface));
+        let place = place(&interface);
+        match interface.overlay_design {
+            OverlayDesign::Bar => state.overlay.bar.say(&text, bar::Look::Note, time, place),
+            _ => state.overlay.mini.say(&text, Look::Note, time, place),
+        }
         return;
     }
     let owner = Arc::clone(state);
@@ -220,7 +308,11 @@ pub fn note(state: &Arc<AppState>, text: String, time: Duration) {
 pub fn demonstrate(state: &AppState) {
     let interface = state.interface();
     if is_drawn(&interface) {
-        state.overlay.mini.demonstrate(place(&interface));
+        let place = place(&interface);
+        match interface.overlay_design {
+            OverlayDesign::Bar => state.overlay.bar.demonstrate(place, &mode_name(state)),
+            _ => state.overlay.mini.demonstrate(place),
+        }
     } else if state.overlay.is_loaded.load(Ordering::SeqCst) {
         state.overlay.turn.fetch_add(1, Ordering::SeqCst);
         let _ = state.app.emit_to(PAGE, "demonstrate", ());
@@ -234,6 +326,7 @@ pub fn demonstrate(state: &AppState) {
 /// Escape was pressed: gone, whatever it shows.
 pub fn dismiss(state: &Arc<AppState>) {
     state.overlay.mini.vanish();
+    state.overlay.bar.vanish();
     let owner = Arc::clone(state);
     let _ = state.app.run_on_main_thread(move || {
         owner.overlay.turn.fetch_add(1, Ordering::SeqCst);

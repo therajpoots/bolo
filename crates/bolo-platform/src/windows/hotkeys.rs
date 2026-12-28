@@ -136,7 +136,7 @@ impl Escape {
 thread_local! {
     /// The hook procedure has no user data, so it finds its state here. Windows
     /// always calls it on the thread that installed it.
-    static WATCHED: RefCell<Option<Watched>> = const { RefCell::new(None) };
+    static WATCHED: RefCell<Vec<Watched>> = const { RefCell::new(Vec::new()) };
     static ESCAPE: Cell<Escape> = const { Cell::new(Escape { wanted: false, down: false }) };
     static LISTENER: RefCell<Option<Listener>> = const { RefCell::new(None) };
 }
@@ -155,14 +155,16 @@ fn id(action: Action) -> i32 {
         Action::NextMode => 2,
         Action::PasteLast => 3,
         Action::Cancel => 4,
+        Action::Assistant => 5,
     }
 }
 
-const ACTIONS: [Action; 4] = [
+const ACTIONS: [Action; 5] = [
     Action::Dictate,
     Action::NextMode,
     Action::PasteLast,
     Action::Cancel,
+    Action::Assistant,
 ];
 
 fn run(on_event: Listener, inbox: &Receiver<Command>, ready: &Sender<u32>) {
@@ -229,7 +231,7 @@ fn run(on_event: Listener, inbox: &Receiver<Command>, ready: &Sender<u32>) {
 /// Have the hook exactly while it is needed.
 unsafe fn adjust(hook: &mut Option<HHOOK>) -> Result<()> {
     let escape = ESCAPE.get();
-    let is_needed = escape.wanted || escape.down || WATCHED.with_borrow(Option::is_some);
+    let is_needed = escape.wanted || escape.down || WATCHED.with_borrow(|watched| !watched.is_empty());
     if is_needed && hook.is_none() {
         let installed = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0)
             .map_err(|error| PlatformError::Other(error.message()))?;
@@ -252,11 +254,7 @@ unsafe fn unbind(
     }
     registered.retain(|(bound, _)| *bound != action);
     held.retain(|(bound, _)| *bound != action);
-    let is_watched =
-        WATCHED.with_borrow(|watched| watched.as_ref().is_some_and(|watched| watched.action == action));
-    if is_watched {
-        WATCHED.set(None);
-    }
+    WATCHED.with_borrow_mut(|watched| watched.retain(|key| key.action != action));
     if action == Action::Cancel {
         ESCAPE.set(Escape {
             wanted: false,
@@ -311,12 +309,19 @@ unsafe fn bind(
                 "CapsLock" => VK_CAPITAL,
                 _ => return Err(PlatformError::BadShortcut(name.clone())),
             };
-            WATCHED.set(Some(Watched {
-                action,
-                key: u32::from(key.0),
-                down: false,
-                interrupted: false,
-            }));
+            let key = u32::from(key.0);
+            // Two actions cannot have the same key.
+            if WATCHED.with_borrow(|watched| watched.iter().any(|other| other.key == key)) {
+                return Err(PlatformError::ShortcutTaken(shortcut.to_string()));
+            }
+            WATCHED.with_borrow_mut(|watched| {
+                watched.push(Watched {
+                    action,
+                    key,
+                    down: false,
+                    interrupted: false,
+                });
+            });
         }
     }
     Ok(())
@@ -342,9 +347,13 @@ unsafe extern "system" fn on_key(code: i32, message: WPARAM, data: LPARAM) -> LR
                 }
                 return LRESULT(1);
             }
-            if let Some(event) = WATCHED.with_borrow_mut(|watched| track(watched, key.vkCode, pressed)) {
-                notify(event);
-            }
+            let events: Vec<HotkeyEvent> = WATCHED.with_borrow_mut(|watched| {
+                watched
+                    .iter_mut()
+                    .filter_map(|watched| track(watched, key.vkCode, pressed))
+                    .collect()
+            });
+            events.into_iter().for_each(notify);
             if is_reserved(key.vkCode) && !is_down(VK_SHIFT) {
                 // Windows never sees the key, so it does not switch to capitals.
                 return LRESULT(1);
@@ -357,11 +366,10 @@ unsafe extern "system" fn on_key(code: i32, message: WPARAM, data: LPARAM) -> LR
 /// Caps Lock, while it is the key to hold.
 fn is_reserved(key: u32) -> bool {
     key == u32::from(VK_CAPITAL.0)
-        && WATCHED.with_borrow(|watched| watched.as_ref().is_some_and(|watched| watched.key == key))
+        && WATCHED.with_borrow(|watched| watched.iter().any(|watched| watched.key == key))
 }
 
-fn track(watched: &mut Option<Watched>, key: u32, pressed: bool) -> Option<HotkeyEvent> {
-    let watched = watched.as_mut()?;
+fn track(watched: &mut Watched, key: u32, pressed: bool) -> Option<HotkeyEvent> {
     if key == watched.key {
         let was_down = std::mem::replace(&mut watched.down, pressed);
         let interrupted = watched.interrupted;
@@ -378,7 +386,7 @@ fn track(watched: &mut Option<Watched>, key: u32, pressed: bool) -> Option<Hotke
     None
 }
 
-fn virtual_key(name: &str) -> Option<VIRTUAL_KEY> {
+pub(super) fn virtual_key(name: &str) -> Option<VIRTUAL_KEY> {
     let code = match name {
         "Backspace" => 0x08,
         "Tab" => 0x09,
@@ -447,12 +455,12 @@ mod tests {
     #[test]
     fn a_lone_modifier_ignores_repeats_and_combinations() {
         let right_ctrl = u32::from(VK_RCONTROL.0);
-        let mut watched = Some(Watched {
+        let mut watched = Watched {
             action: Action::Dictate,
             key: right_ctrl,
             down: false,
             interrupted: false,
-        });
+        };
         let mut press = |key: u32, down: bool| track(&mut watched, key, down);
         assert_eq!(
             press(right_ctrl, true),
@@ -511,5 +519,12 @@ mod tests {
         drop(first);
         second.bind(Action::Dictate, Some(shortcut())).unwrap();
         second.bind(Action::Dictate, None).unwrap();
+        // Two keys can be held, but not the same one for both.
+        let alone = |name: &str| Some(Shortcut::parse(name).unwrap());
+        second.bind(Action::Dictate, alone("RightCtrl")).unwrap();
+        second.bind(Action::Assistant, alone("RightAlt")).unwrap();
+        assert!(second.bind(Action::Assistant, alone("RightCtrl")).is_err());
+        second.bind(Action::Dictate, None).unwrap();
+        second.bind(Action::Assistant, None).unwrap();
     }
 }
