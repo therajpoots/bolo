@@ -309,7 +309,7 @@ class Bolo:
             "active_mode": "raw",
         }
         for section, change in changes.items():
-            settings[section] = {**settings[section], **change} if isinstance(change, dict) else change
+            settings[section] = {**settings.get(section, {}), **change} if isinstance(change, dict) else change
         (self.folder / "data" / "config.json").write_text(json.dumps(settings), encoding="utf-8")
         self.process = subprocess.Popen(
             [self.folder / "bolo.exe", *arguments], cwd=self.folder, env={**os.environ, **ENVIRONMENT}
