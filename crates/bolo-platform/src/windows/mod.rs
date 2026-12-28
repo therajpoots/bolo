@@ -2,6 +2,7 @@
 
 mod apps;
 mod clipboard;
+mod condition;
 mod front;
 mod graphics;
 mod hotkeys;
@@ -17,10 +18,12 @@ mod rights;
 pub mod screen;
 mod selection;
 pub mod start_menu;
+mod vault;
 
 use std::ffi::c_void;
 use std::path::Path;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -39,8 +42,8 @@ use bolo_core::assistant::Folder;
 use bolo_core::config::InsertMethod;
 
 use crate::{
-    AppInfo, Connection, Desktop, InputVolume, InsertOptions, InstalledApp, Permission, PermissionState,
-    PlatformError, Result, Shortcut,
+    AppInfo, Battery, Connection, Desktop, InputVolume, InsertOptions, InstalledApp, Permission,
+    PermissionState, PlatformError, Result, Shortcut,
 };
 
 pub use hotkeys::Hotkeys;
@@ -118,6 +121,38 @@ impl Desktop for WindowsDesktop {
         } else {
             failed("")
         }
+    }
+
+    fn end(&self, window: &AppInfo) -> Result<()> {
+        // Store apps share this program, and all of them would be gone.
+        let is_shared = window.executable.eq_ignore_ascii_case("applicationframehost.exe");
+        if !is_shared && !window.elevated && front::end(window.window) {
+            return Ok(());
+        }
+        Err(PlatformError::Other(format!(
+            "Windows does not let Bolo end {}.",
+            window.executable
+        )))
+    }
+
+    fn is_frozen(&self, window: &AppInfo) -> bool {
+        front::is_frozen(window.window)
+    }
+
+    fn battery(&self) -> Option<Battery> {
+        condition::battery()
+    }
+
+    fn unused_for(&self) -> Option<Duration> {
+        condition::unused_for()
+    }
+
+    fn protect(&self, secret: &[u8]) -> Option<Vec<u8>> {
+        vault::protect(secret)
+    }
+
+    fn unprotect(&self, content: &[u8]) -> Option<Vec<u8>> {
+        vault::unprotect(content)
     }
 
     fn press(&self, shortcut: &Shortcut) -> Result<()> {

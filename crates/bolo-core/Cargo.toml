@@ -13,6 +13,9 @@ bolo-engine.workspace = true
 # The time of day, for the assistant.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 flate2 = "1"
+getrandom = "0.4"
+# For the connection to the phone. The same as ureq uses.
+native-tls = "0.2"
 rusqlite = { version = "0.44", features = ["bundled"] }
 schemars = "1"
 semver = "1"
@@ -22,6 +25,7 @@ sha2 = "0.11"
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
 tar = "0.4"
 thiserror.workspace = true
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 # TLS comes from the operating system (SChannel, Secure Transport, OpenSSL).
 ureq = { version = "3.6", default-features = false, features = ["json", "native-tls-no-default"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }

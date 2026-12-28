@@ -7,6 +7,10 @@
 //! only say something if they understand the whole command; all others are for the
 //! model, see [`crate::assistant`].
 
+mod inquiries;
+
+pub use inquiries::{inquiry, is_question, Inquiry};
+
 use chrono::{DateTime, Local};
 
 use crate::assistant::{best_match, has_documents, page_of, search_address, Folder, Plan, Step, MOST_STEPS};
@@ -438,6 +442,12 @@ pub fn is_command(text: &str) -> bool {
     words(text)
         .iter()
         .any(|word| has_letters(&word.plain) && !is_filler(&word.plain))
+}
+
+/// Whether the user wants to know what can be said.
+pub fn asks_for_help(spoken: &str) -> bool {
+    let all = words(spoken);
+    HELP.contains(&plain(without_politeness(&all)).as_str())
 }
 
 /// Whether it says yes or no, and nothing else.

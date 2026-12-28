@@ -44,6 +44,11 @@ impl Paths {
         self.root.join("memory.json")
     }
 
+    /// The secrets of the connection to the phone.
+    pub fn phone(&self) -> PathBuf {
+        self.root.join("phone.bin")
+    }
+
     pub fn history(&self) -> PathBuf {
         self.root.join("history.db")
     }

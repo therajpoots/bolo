@@ -1,10 +1,14 @@
 //! What this computer can run, and which models suit it.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::time::Duration;
 
 use bolo_engine::Device;
 use serde::Serialize;
-use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, RefreshKind, System};
+use sysinfo::{
+    CpuRefreshKind, Disks, MemoryRefreshKind, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System,
+};
 
 use crate::catalog::{self, ModelSpec};
 
@@ -104,10 +108,86 @@ impl Hardware {
     }
 }
 
+/// What this computer is called in the network.
+pub fn computer_name() -> String {
+    System::host_name()
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "your computer".into())
+}
+
 /// Memory available right now, checked before a model is loaded.
 pub fn available_memory() -> u64 {
     let refresh = RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram());
     System::new_with_specifics(refresh).map_or(0, |system| system.available_memory())
+}
+
+/// How busy the computer is.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Load {
+    /// Of the whole processor, in percent.
+    pub processor: f32,
+    /// How many programs can calculate at the same time.
+    pub processors: usize,
+    pub memory_used: u64,
+    pub memory_total: u64,
+    /// The busiest first.
+    pub programs: Vec<Usage>,
+}
+
+/// What a program takes, with all its processes together.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Usage {
+    /// The name of its file, in lower case.
+    pub executable: String,
+    /// Of the whole processor, in percent.
+    pub processor: f32,
+    pub memory: u64,
+}
+
+impl Load {
+    pub fn of(&self, executable: &str) -> Option<&Usage> {
+        self.programs
+            .iter()
+            .find(|usage| usage.executable.eq_ignore_ascii_case(executable))
+    }
+}
+
+/// Watch the computer for `span`, which should be half a second at least.
+pub fn load(span: Duration) -> Option<Load> {
+    let mut system = System::new().ok()?;
+    let kind = ProcessRefreshKind::nothing().with_cpu().with_memory();
+    system.refresh_cpu_usage();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    std::thread::sleep(span);
+    system.refresh_cpu_usage();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    system.refresh_memory();
+    // A process is measured against one processor.
+    let processors = system.cpus().len().max(1);
+    let mut programs: HashMap<String, Usage> = HashMap::new();
+    for (id, process) in system.processes() {
+        // This one stands for having nothing to do.
+        if id.as_u32() == 0 {
+            continue;
+        }
+        let executable = process.name().to_string_lossy().to_lowercase();
+        let usage = programs.entry(executable.clone()).or_insert_with(|| Usage {
+            executable,
+            ..Usage::default()
+        });
+        usage.processor += process.cpu_usage() / processors as f32;
+        usage.memory += process.memory();
+    }
+    let mut programs: Vec<Usage> = programs.into_values().collect();
+    programs.sort_by(|one, other| other.processor.total_cmp(&one.processor));
+    Some(Load {
+        processor: system.global_cpu_usage(),
+        processors,
+        memory_used: system.used_memory(),
+        memory_total: system.total_memory(),
+        programs,
+    })
 }
 
 /// This process first, then everything it started, directly or indirectly.
@@ -205,6 +285,34 @@ mod tests {
                 .into_iter()
                 .collect(),
         }
+    }
+
+    #[test]
+    fn the_busiest_program_comes_first() {
+        // Something to see.
+        let is_over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let end = std::sync::Arc::clone(&is_over);
+        let worker = std::thread::spawn(move || {
+            let mut sum = 0u64;
+            while !end.load(std::sync::atomic::Ordering::Relaxed) {
+                sum = sum.wrapping_mul(31).wrapping_add(7);
+            }
+            sum
+        });
+        let load = load(Duration::from_millis(600)).unwrap();
+        is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = worker.join();
+        assert!(load.memory_used > 0 && load.memory_used <= load.memory_total);
+        assert!((0.0..=100.5).contains(&load.processor), "{}", load.processor);
+        assert!(load
+            .programs
+            .windows(2)
+            .all(|pair| pair[0].processor >= pair[1].processor));
+        let name = std::env::current_exe().unwrap();
+        let name = name.file_name().unwrap().to_string_lossy().into_owned();
+        let own = load.of(&name).expect("this program is running");
+        assert!(own.memory > 0);
+        assert!(own.processor > 0.0, "{own:?}");
     }
 
     #[test]

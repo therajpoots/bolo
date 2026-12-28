@@ -10,6 +10,7 @@ use bolo_core::commands::{self, THIS};
 use bolo_core::config::Config;
 use bolo_platform::{AppInfo, Desktop, InstalledApp, Shortcut};
 
+use crate::condition::Observer;
 use crate::dictation::insert_options;
 
 /// Milliseconds in daily use, and in the tests of this file.
@@ -51,6 +52,17 @@ pub fn decide(
 ) -> Result<Plan, String> {
     if !commands::is_command(said) {
         return Ok(refused("No command was heard."));
+    }
+    let observer = Observer {
+        desktop,
+        front,
+        own_work: &Vec::new,
+    };
+    if let Some(answer) = commands::inquiry(said).and_then(|inquiry| observer.answer(&inquiry)) {
+        return Ok(Plan {
+            answer: Some(answer),
+            ..Plan::default()
+        });
     }
     let apps = desktop.installed_apps();
     let names: Vec<&str> = apps.iter().map(|app| app.name.as_str()).collect();

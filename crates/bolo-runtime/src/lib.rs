@@ -8,11 +8,14 @@
 //!
 //!  files, meetings ─▶ speech worker (background, own process, paused while
 //!                     dictating)
+//!
+//!  phone ─▶ ntfy or Discord ─▶ assistant ─▶ answer to the phone
 //! ```
 
 pub mod assistant;
 pub mod batch;
 pub mod boost;
+pub mod condition;
 pub mod cue;
 pub mod dictation;
 pub mod files;
@@ -20,6 +23,7 @@ pub mod language;
 pub mod launcher;
 pub mod meeting;
 pub mod microphone;
+pub mod phone;
 pub mod setup;
 pub mod speech;
 

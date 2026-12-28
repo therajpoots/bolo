@@ -979,7 +979,7 @@ pub fn is_own_window(app: &str, executable: &str, title: &str) -> bool {
         _ => {}
     }
     // "Untitled - Paint", "New Tab - Google Chrome", "Settings".
-    let last = normalized(title.rsplit(" - ").next().unwrap_or_default());
+    let last = normalized(title_parts(title).1);
     let is_titled = last == app || last.starts_with(&format!("{app} "));
     let is_program = app
         .split(' ')
@@ -992,9 +992,22 @@ pub fn is_own_window(app: &str, executable: &str, title: &str) -> bool {
     is_titled || is_program
 }
 
+/// The document and the app in a title such as "Untitled - Paint". Blender puts a
+/// longer line between them.
+fn title_parts(title: &str) -> (&str, &str) {
+    let line = [" - ", " \u{2014} ", " \u{2013} "]
+        .iter()
+        .filter_map(|line| title.rfind(line).map(|start| (start, line.len())))
+        .max();
+    match line {
+        Some((start, length)) => (&title[..start], &title[start + length..]),
+        None => (title, title),
+    }
+}
+
 /// The name of the app that a window belongs to, for the user.
 pub fn app_of(executable: &str, title: &str) -> String {
-    let last = title.rsplit(" - ").next().unwrap_or_default().trim();
+    let last = title_parts(title).1.trim();
     if (1..=40).contains(&last.chars().count()) {
         last.to_owned()
     } else {
@@ -1004,7 +1017,7 @@ pub fn app_of(executable: &str, title: &str) -> String {
 
 /// What a window shows, without the name of its app and the sign for changes.
 pub fn document_of(title: &str) -> String {
-    let document = title.rsplit_once(" - ").map_or(title, |(document, _)| document);
+    let (document, _) = title_parts(title);
     // Blender adds the whole path.
     let document = document.split_once(" [").map_or(document, |(name, _)| name);
     let is_sign = |letter: char| matches!(letter, '*' | '\u{25cf}' | '\u{2022}') || letter.is_whitespace();
@@ -1014,10 +1027,7 @@ pub fn document_of(title: &str) -> String {
 /// Whether the title says that something is not saved. Not every program does.
 pub fn has_unsaved_changes(title: &str) -> bool {
     let title = title.trim();
-    let document = title
-        .rsplit_once(" - ")
-        .map_or(title, |(document, _)| document)
-        .trim();
+    let document = title_parts(title).0.trim();
     let lower = title.to_lowercase();
     title.starts_with(['*', '\u{25cf}', '\u{2022}'])
         || document.ends_with('*')
@@ -1524,6 +1534,12 @@ mod tests {
         ] {
             assert!(!has_unsaved_changes(title), "{title}");
         }
+        // The real one has a longer line before its name.
+        let real = blender.replace("] - Blender", "] \u{2014} Blender");
+        assert!(has_unsaved_changes(&real));
+        assert_eq!(app_of("blender.exe", &real), "Blender 5.3.1");
+        assert_eq!(document_of(&real), "The Small Gate - Feature");
+        assert!(is_own_window("Blender 5.3", "blender.exe", &real));
         assert_eq!(document_of(blender), "The Small Gate - Feature");
         assert_eq!(document_of("*Dear Sir - Notepad"), "Dear Sir");
         assert_eq!(app_of("blender.exe", blender), "Blender 5.3.1");

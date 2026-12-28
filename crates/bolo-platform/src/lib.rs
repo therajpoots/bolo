@@ -133,6 +133,13 @@ pub struct InputVolume {
     pub is_muted: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Battery {
+    pub percent: u8,
+    /// Or full, with the cable in.
+    pub is_plugged_in: bool,
+}
+
 /// One TCP socket of some process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Connection {
@@ -225,6 +232,39 @@ pub trait Desktop: Send + Sync {
         Err(PlatformError::Other(
             "Bolo closes apps only on Windows so far.".into(),
         ))
+    }
+
+    /// End the program of a window at once. What it has not saved is lost. Only after
+    /// the user has agreed to exactly that.
+    fn end(&self, _window: &AppInfo) -> Result<()> {
+        Err(PlatformError::Other(
+            "Bolo ends programs only on Windows so far.".into(),
+        ))
+    }
+
+    /// Whether the app of a window does not react any more.
+    fn is_frozen(&self, _window: &AppInfo) -> bool {
+        false
+    }
+
+    /// Of a laptop.
+    fn battery(&self) -> Option<Battery> {
+        None
+    }
+
+    /// Since when nobody has touched the keyboard or the mouse.
+    fn unused_for(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Encrypt something so that only this user can read it on this computer. As it is,
+    /// where the system offers nothing for that.
+    fn protect(&self, secret: &[u8]) -> Option<Vec<u8>> {
+        Some(secret.to_vec())
+    }
+
+    fn unprotect(&self, content: &[u8]) -> Option<Vec<u8>> {
+        Some(content.to_vec())
     }
 
     /// Press a combination of keys, such as Ctrl+N, in the app in front.

@@ -8,7 +8,7 @@
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv6Addr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ureq::config::Config as HttpConfig;
@@ -30,6 +30,10 @@ pub enum Reach {
     /// The hosts of models, engines and new versions, only while something is
     /// being fetched.
     Downloads,
+    /// Discord, once the user has connected it.
+    Discord,
+    /// One server that the user has chosen, for messages from the phone.
+    Site(&'static str),
 }
 
 /// Hosts a download may use, including the storage they redirect to.
@@ -41,6 +45,7 @@ const DOWNLOAD_HOSTS: &[&str] = &[
     "api.github.com",
     ".githubusercontent.com",
 ];
+const DISCORD_HOSTS: &[&str] = &["discord.com", "gateway.discord.gg", ".discord.gg"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blocked {
@@ -67,24 +72,68 @@ impl fmt::Display for Blocked {
                 "Blocked a download from {host}. Models come from huggingface.co, engines and new \
                  versions from github.com only."
             ),
+            Reach::Discord => write!(
+                formatter,
+                "Blocked a connection to {host}, which does not belong to Discord."
+            ),
+            Reach::Site(site) => write!(
+                formatter,
+                "Blocked a connection to {host}. Only {site} was allowed."
+            ),
         }
     }
 }
 
 impl std::error::Error for Blocked {}
 
+/// Whether one of `known` is meant. Those that begin with a dot stand for every name
+/// that ends like this.
+fn is_one_of(host: &str, known: &[&str]) -> bool {
+    known.iter().any(|known| {
+        if known.starts_with('.') {
+            host.ends_with(known)
+        } else {
+            host == *known
+        }
+    })
+}
+
+/// Whether a computer with this name is in the user's own network, by the name alone.
+pub fn is_at_home(host: &str) -> bool {
+    let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    match host.parse::<IpAddr>() {
+        Ok(address) => address.to_canonical().is_loopback() || is_private(address.to_canonical()),
+        Err(_) => {
+            !host.contains('.') || is_one_of(&host, &[".local", ".lan", ".home", ".home.arpa", ".internal"])
+        }
+    }
+}
+
 impl Reach {
+    /// This one server.
+    pub fn site(host: &str) -> Self {
+        // There are only as many as the user tries, and each is kept once.
+        static KNOWN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+        let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
+        let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(kept) = known.iter().find(|kept| **kept == host) {
+            return Self::Site(kept);
+        }
+        let kept: &'static str = Box::leak(host.into_boxed_str());
+        known.push(kept);
+        Self::Site(kept)
+    }
+
     /// Checked before the name is looked up, so a blocked name never even
     /// reaches a DNS server.
-    fn check_host(self, host: &str) -> Result<(), Blocked> {
+    pub(crate) fn check_host(self, host: &str) -> Result<(), Blocked> {
         let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
         let allowed = match self {
             Self::Loopback => host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| self.allows(ip)),
             Self::LocalNetwork => host.parse::<IpAddr>().map_or(true, |ip| self.allows(ip)),
-            Self::Downloads => DOWNLOAD_HOSTS.iter().any(|known| match known.strip_prefix('.') {
-                Some(_) => host.ends_with(known),
-                None => host == *known,
-            }),
+            Self::Downloads => is_one_of(&host, DOWNLOAD_HOSTS),
+            Self::Discord => is_one_of(&host, DISCORD_HOSTS),
+            Self::Site(site) => host == site,
         };
         if allowed {
             Ok(())
@@ -93,15 +142,23 @@ impl Reach {
         }
     }
 
-    fn allows(self, address: IpAddr) -> bool {
+    pub(crate) fn allows(self, address: IpAddr) -> bool {
         // An IPv4 address can be written as IPv6; judge what it really is.
         let address = address.to_canonical();
         match self {
             Self::Loopback => address.is_loopback(),
             Self::LocalNetwork => address.is_loopback() || is_private(address),
             // The host list decides; a public host must not lead back inside.
-            Self::Downloads => !address.is_loopback() && !is_private(address),
+            Self::Downloads | Self::Discord => !address.is_loopback() && !is_private(address),
+            // A server of the user's own can have a public name and still be at home.
+            Self::Site("ntfy.sh") => !address.is_loopback() && !is_private(address),
+            Self::Site(_) => true,
         }
+    }
+
+    /// Whether this is somewhere on the internet, where answers take longer.
+    fn is_far(self) -> bool {
+        matches!(self, Self::Downloads | Self::Discord | Self::Site(_))
     }
 }
 
@@ -270,11 +327,15 @@ fn configuration(reach: Reach, total_timeout: Option<Duration>) -> HttpConfig {
                 .root_certs(RootCerts::PlatformVerifier)
                 .build(),
         )
-        .https_only(downloading)
+        .https_only(downloading || reach == Reach::Discord)
         .max_redirects(if downloading { 6 } else { 0 })
         .max_redirects_will_error(false)
         .http_status_as_error(false)
-        .timeout_connect(Some(Duration::from_secs(if downloading { 30 } else { 3 })))
+        .timeout_connect(Some(Duration::from_secs(match reach {
+            Reach::Downloads => 30,
+            _ if reach.is_far() => 12,
+            _ => 3,
+        })))
         .timeout_global(total_timeout)
         // A stalled download is retried instead of hanging forever.
         .timeout_per_read(downloading.then_some(Duration::from_secs(45)))
@@ -386,6 +447,43 @@ mod tests {
             "api.github.com",
         ] {
             assert!(Reach::Downloads.check_host(host).is_ok(), "{host}");
+        }
+    }
+
+    #[test]
+    fn the_phone_is_reached_through_one_server_only() {
+        let ntfy = Reach::site("ntfy.sh");
+        assert_eq!(ntfy, Reach::site("NTFY.sh"), "kept once");
+        assert!(ntfy.check_host("ntfy.sh").is_ok());
+        for host in [
+            "evil.ntfy.sh",
+            "ntfy.sh.evil.example",
+            "discord.com",
+            "github.com",
+        ] {
+            assert!(ntfy.check_host(host).is_err(), "{host}");
+        }
+        assert!(ntfy.allows(ip("8.8.8.8")) && !ntfy.allows(ip("192.168.1.5")));
+        assert!(Reach::site("nas.local").allows(ip("192.168.1.5")));
+        for host in [
+            "discord.com",
+            "gateway.discord.gg",
+            "gateway-us-east1-b.discord.gg",
+        ] {
+            assert!(Reach::Discord.check_host(host).is_ok(), "{host}");
+        }
+        for host in ["discord.com.evil.example", "evildiscord.gg", "discordapp.example"] {
+            assert!(Reach::Discord.check_host(host).is_err(), "{host}");
+        }
+        for (host, at_home) in [
+            ("192.168.1.5", true),
+            ("[::1]", true),
+            ("nas", true),
+            ("nas.local", true),
+            ("ntfy.example.org", false),
+            ("8.8.8.8", false),
+        ] {
+            assert_eq!(is_at_home(host), at_home, "{host}");
         }
     }
 

@@ -8,12 +8,14 @@
 use std::ffi::c_void;
 
 use windows::core::BOOL;
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, TRUE, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, TRUE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumWindows, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
-    SetForegroundWindow, ShowWindowAsync, ASFW_ANY, GWL_EXSTYLE, SW_RESTORE, WM_CLOSE, WS_EX_TOOLWINDOW,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic,
+    IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindowAsync, ASFW_ANY, GWL_EXSTYLE, SW_RESTORE,
+    WM_CLOSE, WS_EX_TOOLWINDOW,
 };
 
 use super::{input, rights};
@@ -117,6 +119,30 @@ pub fn close(window: isize) -> bool {
     let window = HWND(window as *mut c_void);
     // SAFETY: with a window that is gone, this just fails.
     unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
+}
+
+/// End the program of a window. It gets no chance to save anything.
+pub fn end(window: isize) -> bool {
+    let mut process_id = 0u32;
+    // SAFETY: the process handle is closed again. A window that is gone has no process.
+    unsafe {
+        GetWindowThreadProcessId(HWND(window as *mut c_void), Some(&mut process_id));
+        if process_id == 0 || process_id == std::process::id() {
+            return false;
+        }
+        let Ok(process) = OpenProcess(PROCESS_TERMINATE, false, process_id) else {
+            return false;
+        };
+        let is_ended = TerminateProcess(process, 1).is_ok();
+        let _ = CloseHandle(process);
+        is_ended
+    }
+}
+
+/// Windows says so if a window has not reacted for five seconds.
+pub fn is_frozen(window: isize) -> bool {
+    // SAFETY: a plain query.
+    unsafe { IsHungAppWindow(HWND(window as *mut c_void)) }.as_bool()
 }
 
 #[cfg(test)]

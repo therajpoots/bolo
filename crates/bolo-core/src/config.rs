@@ -29,6 +29,7 @@ pub struct Config {
     pub output: OutputConfig,
     pub history: HistoryConfig,
     pub meetings: MeetingConfig,
+    pub phone: PhoneConfig,
     pub interface: InterfaceConfig,
     pub updates: UpdateConfig,
     /// Id of the mode used for the next dictation.
@@ -50,6 +51,7 @@ impl Default for Config {
             output: OutputConfig::default(),
             history: HistoryConfig::default(),
             meetings: MeetingConfig::default(),
+            phone: PhoneConfig::default(),
             interface: InterfaceConfig::default(),
             updates: UpdateConfig::default(),
             active_mode: modes::CLEAN.into(),
@@ -371,6 +373,31 @@ impl Default for MeetingConfig {
             my_name: String::new(),
             notes_prompt: modes::MEETING_NOTES_PROMPT.into(),
             keep_audio: true,
+        }
+    }
+}
+
+/// Writing to Bolo from a phone. Off until the user connects something, because then
+/// the names of open programs and documents leave this computer. The secrets for it
+/// are not here but in a file of their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct PhoneConfig {
+    pub ntfy: bool,
+    /// The public server, or one of the user's own.
+    pub ntfy_server: String,
+    pub discord: bool,
+    /// Also write to the phone when a file or a meeting is finished.
+    pub tell_when_done: bool,
+}
+
+impl Default for PhoneConfig {
+    fn default() -> Self {
+        Self {
+            ntfy: false,
+            ntfy_server: crate::phone::ntfy::PUBLIC.into(),
+            discord: false,
+            tell_when_done: true,
         }
     }
 }

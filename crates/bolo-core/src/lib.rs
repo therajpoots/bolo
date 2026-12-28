@@ -19,9 +19,11 @@ pub mod net;
 pub mod notes;
 mod numbers;
 pub mod paths;
+pub mod phone;
 pub mod prompt;
 mod repair;
 pub mod rewrite;
+mod socket;
 pub mod talk;
 #[cfg(test)]
 mod testing;
