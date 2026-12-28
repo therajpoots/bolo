@@ -5,8 +5,12 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::net::{self, Reach};
+use crate::net::{self, Interrupt, Reach};
 use crate::prompt::Message;
+
+/// Some small models go on with empty lines until they are stopped. In JSON a new
+/// line is written like this.
+const EMPTY_LINES: &str = "\\n\\n\\n\\n";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Endpoint {
@@ -49,6 +53,9 @@ pub enum LlmError {
     Server(String),
     #[error("the language model sent an unreadable reply")]
     BadReply,
+    /// Nobody wanted the answer any more.
+    #[error("it was stopped")]
+    Interrupted,
 }
 
 /// Which of the server's parallel slots a request uses. Keeping dictation in a
@@ -79,6 +86,7 @@ pub struct Health {
 pub struct LlmClient {
     endpoint: Endpoint,
     reach: Reach,
+    interrupt: Interrupt,
 }
 
 #[derive(Deserialize)]
@@ -124,7 +132,18 @@ struct OllamaReply {
 
 impl LlmClient {
     pub fn new(endpoint: Endpoint, reach: Reach) -> Self {
-        Self { endpoint, reach }
+        Self {
+            endpoint,
+            reach,
+            interrupt: Interrupt::never(),
+        }
+    }
+
+    /// Give up on a request as soon as this says so. The server then stops writing,
+    /// instead of making the next request wait for an answer that nobody wants.
+    pub fn until(mut self, interrupt: Interrupt) -> Self {
+        self.interrupt = interrupt;
+        self
     }
 
     /// Quick check that the server is up and the chosen model is available.
@@ -212,6 +231,7 @@ impl LlmClient {
                 });
                 if let Some(schema) = schema {
                     body["format"] = schema.clone();
+                    body["options"]["stop"] = json!([EMPTY_LINES]);
                 }
                 let reply: OllamaReply = self.post("/api/chat", &body, timeout)?;
                 (reply.message.content, reply.done_reason, None)
@@ -227,6 +247,7 @@ impl LlmClient {
                     "chat_template_kwargs": { "enable_thinking": false },
                 });
                 if let Some(schema) = schema {
+                    body["stop"] = json!([EMPTY_LINES]);
                     body["response_format"] = json!({
                         "type": "json_schema", "json_schema": { "name": "bolo_action", "strict": true, "schema": schema }
                     });
@@ -273,8 +294,8 @@ impl LlmClient {
         body: &Value,
         timeout: Duration,
     ) -> Result<T, LlmError> {
-        let mut request =
-            net::client(self.reach, Some(timeout)).post(format!("{}{path}", self.endpoint.base()));
+        let mut request = net::interruptible_client(self.reach, Some(timeout), self.interrupt.clone())
+            .post(format!("{}{path}", self.endpoint.base()));
         if let Some(authorization) = self.authorization() {
             request = request.header("Authorization", authorization);
         }
@@ -301,6 +322,7 @@ impl LlmClient {
         let status = response.status().as_u16();
         if (200..300).contains(&status) {
             return response.body_mut().read_json().map_err(|error| match error {
+                _ if self.interrupt.is_over() => LlmError::Interrupted,
                 ureq::Error::Timeout(_) => LlmError::TimedOut(timeout.as_secs()),
                 _ => LlmError::BadReply,
             });
@@ -331,6 +353,7 @@ impl LlmClient {
             return LlmError::Blocked(blocked.to_string());
         }
         match error {
+            _ if self.interrupt.is_over() => LlmError::Interrupted,
             // Nothing accepts the connection: the server is not running.
             ureq::Error::Timeout(ureq::Timeout::Connect) => {
                 LlmError::Unreachable(self.endpoint.base().to_owned())

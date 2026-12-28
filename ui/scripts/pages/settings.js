@@ -85,9 +85,9 @@ function page(content, topics = []) {
 }
 
 /** A plan of the assistant, as the program describes it. */
-function planView({ summary, steps, refusal, asks, doubts }) {
+function planView({ summary, steps, answer, refusal, asks, doubts }) {
   if (steps.length === 0) {
-    return h("p", { class: "notice" }, refusal);
+    return h("p", { class: answer ? "" : "notice" }, answer ?? refusal);
   }
   const texts = steps.filter((step) => step.action === "write").map((step) => step.text);
   return [
@@ -211,7 +211,7 @@ const PAGES = {
       rows(
         row(
           "Key to hold",
-          "Hold it and say what Bolo should do, in Roman Urdu or English. There is no assistant until you choose a key; Caps Lock or F8 works well.",
+          "Hold it and say what Bolo should do, in Roman Urdu or English. There is no assistant until you choose a key. Ctrl+Space works well: press both in any order, and let go when you are done.",
           shortcutButton("assistant"),
         ),
         row(
@@ -222,12 +222,14 @@ const PAGES = {
       ),
       h("h2", { class: "group" }, "What it can do"),
       rows(
-        row("Open an app", "Any app of the Start menu: “open WhatsApp”, “calculator kholo”."),
+        row("Open an app or a folder", "Any app of the Start menu, and your own folders: “open WhatsApp”, “calculator kholo”, “open downloads”. An app that is open already comes to the front."),
         row(
           "Write",
-          "Into the app it just opened, or the one in front: “notepad kholo aur leave application likho”. Notepad, Word, Excel and the like get a new document; elsewhere the text goes where the cursor is.",
+          "Into the app it just opened, or the one in front: “notepad kholo aur leave application likho”. Notepad, Word, Excel and the like get a new document; elsewhere the text goes where the cursor is. After “type” or “likho ke”, your own words are written as you said them.",
         ),
         row("Open a page or search the web", "In your browser: “youtube kholo”, “Lahore ka mausam search karo”."),
+        row("Close an app", "“Close Chrome”, “ye program band karo”. Bolo always asks first, and points out unsaved work where the app shows it."),
+        row("Tell the time", "“What time is it?”, “aaj kya tareekh hai?”. Ask “what can you do?” if you are not sure."),
         row("Nothing else", "Bolo never opens command lines, runs commands, or deletes, sends or buys anything."),
       ),
       h("h2", { class: "group" }, "Try a command"),
@@ -444,11 +446,17 @@ const PAGES = {
 
   inserting: page((config, { quietly, redraw }) =>
     rows(
+      config.output.method !== "copy_only" &&
+        row(
+          "Also copy it to the clipboard",
+          "If the text went to the wrong place, press Ctrl+V where you want it. It replaces what you had copied before.",
+          toggle("Also copy it to the clipboard", config.output.keep_copy, redraw("output.keep_copy")),
+        ),
       row(
         "Method",
         {
-          paste: "Fastest. Your clipboard is put back afterwards.",
-          type: "Sends key presses. Slower, but never touches the clipboard.",
+          paste: "Fastest.",
+          type: "Sends key presses. Slower, for programs that do not let anybody paste.",
           copy_only: "Only copies the text. You paste it yourself.",
         }[config.output.method],
         segmented(
@@ -462,11 +470,13 @@ const PAGES = {
           redraw("output.method"),
         ),
       ),
-      row(
-        "Put the clipboard back",
-        "Dictated text is also kept out of the Windows clipboard history.",
-        toggle("Put the clipboard back", config.output.restore_clipboard, quietly("output.restore_clipboard")),
-      ),
+      config.output.method === "paste" &&
+        !config.output.keep_copy &&
+        row(
+          "Put the clipboard back",
+          "What you had copied before is there again. Dictated text also stays out of the Windows clipboard history.",
+          toggle("Put the clipboard back", config.output.restore_clipboard, quietly("output.restore_clipboard")),
+        ),
       row(
         "Add a space at the end",
         "So the next dictation does not stick to this one.",
@@ -606,7 +616,7 @@ const PAGES = {
         state.update.supported &&
           row(
             "Look for new versions",
-            "Once a day Bolo asks GitHub, gets a new version ready and shows you what is new. Nothing is installed unless you say so.",
+            "Every half hour Bolo asks GitHub, gets a new version ready and shows you what is new. Nothing is installed unless you say so.",
             toggle("Look for new versions", config.updates.automatic, quietly("updates.automatic")),
           ),
         row("Your data", state.data_folder, button("Open folder", () => call("open_data_folder"))),

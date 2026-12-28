@@ -455,6 +455,11 @@
           },
           "type": "array"
         },
+        "keep_copy": {
+          "default": true,
+          "description": "Leave the text on the clipboard as well. If it went to the wrong place, it can\nbe pasted again. What was copied before is then not put back.",
+          "type": "boolean"
+        },
         "method": {
           "$ref": "#/$defs/InsertMethod",
           "default": "paste"
@@ -931,6 +936,7 @@
             "method": "paste"
           }
         ],
+        "keep_copy": true,
         "method": "paste",
         "restore_clipboard": true,
         "restore_delay_ms": 900,

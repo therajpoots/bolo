@@ -12,8 +12,8 @@ Upgrading from 0.3 reuses your existing models, settings and history. No new mod
 While you hold the key, a narrow bar shows the audio level, gain, active mode and words so far.
 *Settings → General → Design* offers two more: the *Mini*, a small oval of dark glass whose bars are
 green while you speak, blue while Bolo writes and red when something went wrong, and the original
-glowing *Orb*. On Windows Bolo draws the bar and the mini itself, without a browser. Whoever used the orb or the mini keeps it after an
-update.
+glowing *Orb*. On Windows Bolo draws the bar and the mini itself, without a browser. Whoever used the orb
+or the mini keeps it after an update.
 
 ![Recording a quiet dictation with the bar](docs/images/bar.jpg)
 ![The Mini while you speak, while it writes and when something is wrong](docs/images/mini.jpg)
@@ -56,9 +56,10 @@ good for packages of Bolo only, not for websites or other certificates. To do it
 
 ### New versions
 
-Once a day Bolo checks GitHub for a new release. A small window shows what is new,
-and you decide: install it now, later, or skip that version. Your settings, history and models stay.
-*Settings → About* switches it off, and `bolo-cli update` does the same in a terminal.
+Every half hour, and when you open its window, Bolo looks on GitHub for a new version. A small window
+then shows what is new, and you decide: install it now, later, or skip that version. Your settings,
+history and models stay. *Settings → About* switches it off, and `bolo-cli update` does the same in a
+terminal.
 
 <img src="docs/images/update.jpg" width="430" alt="The question whether to install a new version">
 
@@ -82,6 +83,10 @@ and you decide: install it now, later, or skip that version. Your settings, hist
 
 A tap does nothing, so the key keeps working in shortcuts. To choose another key,
 open *Settings → Shortcuts*, select the shortcut and press the key you want.
+
+The cursor was somewhere else? What you said is on the clipboard too: click where it belongs and press
+*Ctrl+V*. *Settings → Inserting text → Also copy it to the clipboard* switches that off, and then Bolo
+puts back what you had copied before.
 
 *Esc* sends away whatever Bolo shows, also while you still hold the key, and nothing is inserted. What
 Bolo had understood already is kept in *History*.
@@ -114,22 +119,29 @@ fails these checks, Bolo inserts your exact words and says why.
 
 ### Assistant
 
-Choose a key under *Settings → Assistant*, such as Caps Lock or F8. Hold it and say what Bolo should
-do, in Roman Urdu or English:
+Choose a key under *Settings → Assistant*. *Ctrl+Space* works well: press both in any order and let go
+when you are done. Then say what Bolo should do, in Roman Urdu or English:
 
 | You say | Bolo |
 |---|---|
-| notepad kholo aur kal ki meeting ka agenda likho | shows the agenda, and writes it into Notepad when you tap the key again |
-| calculator kholo | opens the app, as Windows Search would |
+| calculator kholo, open downloads | opens the app or the folder; an app that is open already comes to the front |
 | Lahore ka mausam search karo | searches with your browser |
+| close Chrome, ye program band karo | says what has unsaved changes, and closes it when you tap the key again |
+| type see you at five, Ali ko message likho ke main raste mein hoon | writes your own words where the cursor is |
+| notepad kholo aur kal ki meeting ka agenda likho | shows the agenda, and writes it into Notepad when you tap the key again |
+| what time is it, aaj kya tareekh hai | tells you |
 
 ![The bar shows what Bolo will write and waits for a tap](docs/images/assistant.jpg)
 
-It uses the language model you already have. That model only proposes steps; Bolo decides what is
-possible: opening apps of the Start menu and web pages, and writing text into the app in front. It never
-opens command lines, runs commands, or deletes, sends or buys anything. What the model wrote is always
-shown before it is typed. So is anything you did not say, such as a wrong number, a different app or the
-address of a site Bolo does not know. *Write Notepad drafts without asking* skips that for plain drafts.
+To its questions, a tap of the key or a spoken "yes" or "haan" says yes; *Esc* says no.
+
+The usual commands are understood by fixed rules, at once and the same every time. For everything else
+Bolo asks the language model you already have. That model only proposes steps; Bolo decides what is
+possible: opening apps, folders and web pages, closing apps as their X does, and writing text into the app
+in front. It never opens command lines, runs commands, or deletes, sends or buys anything. What the model
+wrote is always shown before it is typed. So is anything you did not say, such as a wrong number, a
+different app or the address of a site Bolo does not know; a day or a time it made up becomes a blank
+(`___`) for you to fill in. *Write Notepad drafts without asking* skips the question for plain drafts.
 Notepad, Word, Excel and other editors get a new document, so a draft never lands in a file that is
 open. Anywhere else Bolo writes where the app has its cursor: it cannot pick a chat or a form field for
 you. A draft that could not be written is on the clipboard, and every draft is in the History. The
@@ -185,9 +197,9 @@ Your user must be able to record from PulseAudio or PipeWire.
 ## Privacy
 
 What you say never leaves your computer. Bolo closes its own network, and on Windows the system itself
-enforces that for Bolo and all its helper processes. It opens only while you download a model, for the
-daily look for a new version (which you can switch off), or if you allow a language model on your local
-network. *Settings → Privacy* shows every connection. Details and how to check it yourself:
+enforces that for Bolo and all its helper processes. It opens only while you download a model, to look for
+a new version (which you can switch off), or if you allow a language model on your local network.
+*Settings → Privacy* shows every connection. Details and how to check it yourself:
 [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## Command line

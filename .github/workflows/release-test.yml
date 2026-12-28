@@ -12,6 +12,9 @@ on:
       only:
         description: One of install, update, overlay and models instead of all of them.
         default: ''
+      compare:
+        description: A release, such as v0.5.0, in which Ctrl+Space is counted as well.
+        default: ''
 
 permissions:
   contents: read
@@ -159,6 +162,14 @@ jobs:
           New-Item $key -Force | Out-Null
           Set-ItemProperty $key 'bolo.exe' '--remote-debugging-port=9333 --remote-allow-origins=*'
           pip install --quiet pillow
+      - name: How often Ctrl+Space worked before
+        if: inputs.compare != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download '${{ inputs.compare }}' --pattern bolo-windows-x64.zip --dir before
+          Expand-Archive before/bolo-windows-x64.zip before/programs
+          python tests/desktop/test_overlay.py before/programs count
       - name: Hold the key, speak, and press Escape
         run: python tests/desktop/test_overlay.py programs
       - uses: actions/upload-artifact@v4

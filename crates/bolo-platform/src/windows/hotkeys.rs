@@ -1,35 +1,54 @@
 //! System-wide shortcuts with press and release.
 //!
-//! Normal shortcuts use `RegisterHotKey`: Windows tells Bolo when that one
-//! combination is pressed, and Bolo never sees other keys. Only a lone modifier
-//! such as Right Ctrl needs a keyboard hook, and so does Escape, which has to
-//! work while the key for dictating is still down. The hook exists just while
-//! one of them is wanted. It compares key codes and stores nothing.
+//! Shortcuts that are only pressed use `RegisterHotKey`: Windows tells Bolo when
+//! that one combination is pressed, and Bolo never sees other keys. A key that is
+//! held needs a keyboard hook if a modifier is part of it, because of the order in
+//! which fingers come down, see [`super::keys`]. So does Escape, which has to work
+//! while the key for dictating is still down. The hook exists just while one of
+//! them is wanted. It compares key codes and stores nothing.
+//!
+//! Windows removes a hook without a word if its program once took too long to
+//! answer, which happens when a computer runs out of memory or processor time. So
+//! this thread goes before others, its hook is renewed now and then, and
+//! combinations are registered with Windows as well.
 
 use std::cell::{Cell, RefCell};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::Threading::{GetCurrentThreadId, INFINITE};
+use windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, INFINITE, THREAD_PRIORITY_TIME_CRITICAL,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
     MOD_WIN, VIRTUAL_KEY, VK_CAPITAL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
-    VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, MsgWaitForMultipleObjects, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
-    UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE, PM_REMOVE, QS_ALLINPUT, WH_KEYBOARD_LL,
+    SystemParametersInfoW, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_NOREMOVE,
+    PM_REMOVE, QS_ALLINPUT, SPI_GETKEYBOARDDELAY, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WH_KEYBOARD_LL,
     WM_APP, WM_HOTKEY, WM_KEYDOWN, WM_SYSKEYDOWN,
 };
 
-use super::input::{is_down, OWN_INPUT};
+use super::input::{self, is_down, OWN_INPUT};
+use super::keys::{Board, Keys, Stroke};
+use super::{front, rights};
 use crate::{Action, HotkeyEvent, PlatformError, Result, Shortcut};
 
 /// Tells the thread to look at its command queue.
 const WM_COMMANDS: u32 = WM_APP + 1;
+/// Tells the thread that Alt or the Windows key was used for a combination.
+const WM_NO_MENU: u32 = WM_APP + 2;
 /// How often a held key is checked for release.
 const POLL_MS: u32 = 8;
+/// How often keys are looked for that were let go out of sight.
+const LOST_MS: u32 = 100;
+/// How often the hook is renewed.
+const RENEW: Duration = Duration::from_secs(15);
+/// Between two signs of a key that repeats.
+const REPEAT: Duration = Duration::from_millis(250);
 
 enum Command {
     Bind(Action, Option<Shortcut>, Sender<Result<()>>),
@@ -90,12 +109,44 @@ impl Drop for Hotkeys {
 
 type Listener = Box<dyn Fn(HotkeyEvent)>;
 
-/// A lone modifier being watched by the hook.
-struct Watched {
+/// A key that Windows reported, until it is let go.
+struct Held {
     action: Action,
-    key: u32,
-    down: bool,
-    interrupted: bool,
+    key: VIRTUAL_KEY,
+    /// While a program that runs as administrator is in front, Windows does not say
+    /// whether a key is down. Then it counts as held for as long as it repeats.
+    is_by_ear: bool,
+    heard: Instant,
+    repeats: bool,
+}
+
+impl Held {
+    fn is_down(&self) -> bool {
+        if !self.is_by_ear {
+            return is_down(self.key);
+        }
+        let patience = if self.repeats {
+            REPEAT
+        } else {
+            repeat_delay() + REPEAT
+        };
+        self.heard.elapsed() < patience
+    }
+}
+
+/// How long a key is held before it begins to repeat, from the settings of Windows.
+fn repeat_delay() -> Duration {
+    let mut steps = 1u32;
+    // SAFETY: Windows writes one number, from 0 to 3.
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETKEYBOARDDELAY,
+            0,
+            Some((&raw mut steps).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    Duration::from_millis(u64::from(steps.min(3) + 1) * 250)
 }
 
 /// Escape, for as long as it belongs to Bolo.
@@ -136,7 +187,7 @@ impl Escape {
 thread_local! {
     /// The hook procedure has no user data, so it finds its state here. Windows
     /// always calls it on the thread that installed it.
-    static WATCHED: RefCell<Vec<Watched>> = const { RefCell::new(Vec::new()) };
+    static BOARD: RefCell<Board> = RefCell::default();
     static ESCAPE: Cell<Escape> = const { Cell::new(Escape { wanted: false, down: false }) };
     static LISTENER: RefCell<Option<Listener>> = const { RefCell::new(None) };
 }
@@ -167,20 +218,73 @@ const ACTIONS: [Action; 5] = [
     Action::Assistant,
 ];
 
+/// The keyboard hook, while there is one.
+#[derive(Default)]
+struct Hook {
+    installed: Option<HHOOK>,
+    since: Option<Instant>,
+}
+
+impl Hook {
+    /// Have it exactly while it is needed.
+    unsafe fn adjust(&mut self) -> Result<()> {
+        let escape = ESCAPE.get();
+        let is_needed = escape.wanted || escape.down || BOARD.with_borrow(|board| !board.is_empty());
+        if is_needed && self.installed.is_none() {
+            self.install()?;
+        } else if !is_needed {
+            if let Some(hook) = self.installed.take() {
+                let _ = UnhookWindowsHookEx(hook);
+            }
+        }
+        Ok(())
+    }
+
+    /// Put a new one in the place of the old one, if there is any.
+    unsafe fn install(&mut self) -> Result<()> {
+        let new = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0)
+            .map_err(|error| PlatformError::Other(error.message()))?;
+        if let Some(old) = self.installed.replace(new) {
+            let _ = UnhookWindowsHookEx(old);
+        }
+        self.since = Some(Instant::now());
+        Ok(())
+    }
+
+    /// Nobody is told when Windows takes a hook away, so it is not left to chance.
+    unsafe fn renew(&mut self) {
+        let is_old = self.since.is_some_and(|since| since.elapsed() >= RENEW);
+        let is_quiet = !ESCAPE.get().down && BOARD.with_borrow(Board::is_at_rest);
+        if self.installed.is_some() && is_old && is_quiet {
+            let _ = self.install();
+        }
+    }
+}
+
 fn run(on_event: Listener, inbox: &Receiver<Command>, ready: &Sender<u32>) {
     LISTENER.set(Some(on_event));
     let mut message = MSG::default();
     let mut registered: Vec<(Action, VIRTUAL_KEY)> = Vec::new();
-    let mut held: Vec<(Action, VIRTUAL_KEY)> = Vec::new();
-    let mut hook: Option<HHOOK> = None;
+    let mut held: Vec<Held> = Vec::new();
+    let mut hook = Hook::default();
     // SAFETY: standard message loop; every hotkey and hook registered on this
     // thread is removed on this thread.
     unsafe {
+        // It does next to nothing, but Windows waits for it with every key.
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         // Peeking creates the message queue, so posted commands cannot be lost.
         let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
         let _ = ready.send(GetCurrentThreadId());
         'running: loop {
-            let timeout = if held.is_empty() { INFINITE } else { POLL_MS };
+            let timeout = if !held.is_empty() {
+                POLL_MS
+            } else if BOARD.with_borrow(|board| !board.is_at_rest()) {
+                LOST_MS
+            } else if hook.installed.is_some() {
+                RENEW.as_millis() as u32
+            } else {
+                INFINITE
+            };
             MsgWaitForMultipleObjects(None, false, timeout, QS_ALLINPUT);
             while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
                 match message.message {
@@ -188,73 +292,98 @@ fn run(on_event: Listener, inbox: &Receiver<Command>, ready: &Sender<u32>) {
                         let pressed = registered
                             .iter()
                             .find(|(action, _)| id(*action) as usize == message.wParam.0);
-                        if let Some(pressed) = pressed {
-                            held.push(*pressed);
-                            notify(HotkeyEvent::Pressed(pressed.0));
+                        if let Some((action, key)) = pressed {
+                            on_reported(*action, *key, &mut held, &mut hook);
                         }
                     }
+                    // Alt that was let go without another key opens a menu.
+                    WM_NO_MENU => input::press_nothing(),
                     WM_COMMANDS => {
                         while let Ok(command) = inbox.try_recv() {
                             match command {
                                 Command::Quit => break 'running,
                                 Command::Bind(action, shortcut, reply) => {
                                     unbind(action, &mut registered, &mut held);
-                                    let result = shortcut
-                                        .map_or(Ok(()), |shortcut| bind(action, &shortcut, &mut registered))
-                                        .and_then(|()| adjust(&mut hook));
-                                    let _ = reply.send(result);
+                                    let bound = shortcut
+                                        .map_or(Ok(()), |shortcut| bind(action, &shortcut, &mut registered));
+                                    // It works even if another program wants the same.
+                                    let _ = reply.send(hook.adjust().and(bound));
                                 }
                             }
                         }
                         // Escape may have been let go only now.
-                        let _ = adjust(&mut hook);
+                        let _ = hook.adjust();
                     }
                     _ => {}
                 }
             }
-            held.retain(|(action, key)| {
-                let still_down = is_down(*key);
+            held.retain(|held| {
+                let still_down = held.is_down();
                 if !still_down {
-                    notify(HotkeyEvent::Released(*action));
+                    notify(HotkeyEvent::Released(held.action));
                 }
                 still_down
             });
+            let lost = BOARD.with_borrow_mut(|board| {
+                if board.is_at_rest() {
+                    Vec::new()
+                } else {
+                    board.find_lost(Instant::now(), &is_key_down)
+                }
+            });
+            lost.into_iter().for_each(notify);
+            hook.renew();
         }
         for action in ACTIONS {
             unbind(action, &mut registered, &mut held);
         }
         ESCAPE.set(Escape::default());
-        let _ = adjust(&mut hook);
+        let _ = hook.adjust();
     }
 }
 
-/// Have the hook exactly while it is needed.
-unsafe fn adjust(hook: &mut Option<HHOOK>) -> Result<()> {
-    let escape = ESCAPE.get();
-    let is_needed = escape.wanted || escape.down || WATCHED.with_borrow(|watched| !watched.is_empty());
-    if is_needed && hook.is_none() {
-        let installed = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0)
-            .map_err(|error| PlatformError::Other(error.message()))?;
-        *hook = Some(installed);
-    } else if !is_needed {
-        if let Some(hook) = hook.take() {
-            let _ = UnhookWindowsHookEx(hook);
-        }
+/// Windows says that a combination was pressed. For one that is held, the hook
+/// should have heard it first and kept it.
+unsafe fn on_reported(action: Action, key: VIRTUAL_KEY, held: &mut Vec<Held>, hook: &mut Hook) {
+    if let Some(known) = held.iter_mut().find(|held| held.action == action) {
+        known.heard = Instant::now();
+        known.repeats = true;
+        return;
     }
-    Ok(())
+    if BOARD.with_borrow(|board| board.is_held(action)) {
+        return;
+    }
+    let is_by_ear = !rights::is_administrator() && front::app().is_some_and(|app| app.elevated);
+    if !is_by_ear && hook.installed.is_some() && is_held_key(action) {
+        // It is deaf.
+        let _ = hook.install();
+    }
+    held.push(Held {
+        action,
+        key,
+        is_by_ear,
+        heard: Instant::now(),
+        repeats: false,
+    });
+    notify(HotkeyEvent::Pressed(action));
 }
 
-unsafe fn unbind(
-    action: Action,
-    registered: &mut Vec<(Action, VIRTUAL_KEY)>,
-    held: &mut Vec<(Action, VIRTUAL_KEY)>,
-) {
+/// Whether the key of this action is held, instead of only pressed.
+fn is_held_key(action: Action) -> bool {
+    matches!(action, Action::Dictate | Action::Assistant)
+}
+
+fn is_key_down(key: u32) -> bool {
+    is_down(VIRTUAL_KEY(key as u16))
+}
+
+unsafe fn unbind(action: Action, registered: &mut Vec<(Action, VIRTUAL_KEY)>, held: &mut Vec<Held>) {
     if registered.iter().any(|(bound, _)| *bound == action) {
         let _ = UnregisterHotKey(None, id(action));
     }
     registered.retain(|(bound, _)| *bound != action);
-    held.retain(|(bound, _)| *bound != action);
-    WATCHED.with_borrow_mut(|watched| watched.retain(|key| key.action != action));
+    held.retain(|held| held.action != action);
+    BOARD.with_borrow_mut(|board| board.remove(action));
     if action == Action::Cancel {
         ESCAPE.set(Escape {
             wanted: false,
@@ -284,7 +413,23 @@ unsafe fn bind(
     match shortcut {
         Shortcut::Combination { modifiers, key } => {
             let key = virtual_key(key).ok_or_else(|| PlatformError::BadShortcut(shortcut.to_string()))?;
-            let mut flags: HOT_KEY_MODIFIERS = MOD_NOREPEAT;
+            let is_watched = is_held_key(action) && !modifiers.is_empty();
+            if is_watched {
+                watch(
+                    action,
+                    shortcut,
+                    Keys::Together {
+                        modifiers: *modifiers,
+                        key: u32::from(key.0),
+                    },
+                )?;
+            }
+            // A key that is held shows by repeating that it is still down.
+            let mut flags = if is_held_key(action) {
+                HOT_KEY_MODIFIERS(0)
+            } else {
+                MOD_NOREPEAT
+            };
             for (active, flag) in [
                 (modifiers.ctrl, MOD_CONTROL),
                 (modifiers.alt, MOD_ALT),
@@ -295,8 +440,13 @@ unsafe fn bind(
                     flags |= flag;
                 }
             }
-            RegisterHotKey(None, id(action), flags, u32::from(key.0))
-                .map_err(|_| PlatformError::ShortcutTaken(shortcut.to_string()))?;
+            RegisterHotKey(None, id(action), flags, u32::from(key.0)).map_err(|_| {
+                if is_watched {
+                    PlatformError::ShortcutShared(shortcut.to_string())
+                } else {
+                    PlatformError::ShortcutTaken(shortcut.to_string())
+                }
+            })?;
             registered.push((action, key));
         }
         Shortcut::LoneModifier(name) => {
@@ -309,22 +459,22 @@ unsafe fn bind(
                 "CapsLock" => VK_CAPITAL,
                 _ => return Err(PlatformError::BadShortcut(name.clone())),
             };
-            let key = u32::from(key.0);
-            // Two actions cannot have the same key.
-            if WATCHED.with_borrow(|watched| watched.iter().any(|other| other.key == key)) {
-                return Err(PlatformError::ShortcutTaken(shortcut.to_string()));
-            }
-            WATCHED.with_borrow_mut(|watched| {
-                watched.push(Watched {
-                    action,
-                    key,
-                    down: false,
-                    interrupted: false,
-                });
-            });
+            watch(action, shortcut, Keys::Alone(u32::from(key.0)))?;
         }
     }
     Ok(())
+}
+
+/// Have the hook look out for these keys.
+fn watch(action: Action, shortcut: &Shortcut, keys: Keys) -> Result<()> {
+    BOARD.with_borrow_mut(|board| {
+        // Two actions cannot have the same keys.
+        if board.has(keys) {
+            return Err(PlatformError::ShortcutTaken(shortcut.to_string()));
+        }
+        board.add(action, keys);
+        Ok(())
+    })
 }
 
 unsafe extern "system" fn on_key(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
@@ -347,43 +497,24 @@ unsafe extern "system" fn on_key(code: i32, message: WPARAM, data: LPARAM) -> LR
                 }
                 return LRESULT(1);
             }
-            let events: Vec<HotkeyEvent> = WATCHED.with_borrow_mut(|watched| {
-                watched
-                    .iter_mut()
-                    .filter_map(|watched| track(watched, key.vkCode, pressed))
-                    .collect()
-            });
-            events.into_iter().for_each(notify);
-            if is_reserved(key.vkCode) && !is_down(VK_SHIFT) {
-                // Windows never sees the key, so it does not switch to capitals.
+            let stroke = Stroke {
+                key: key.vkCode,
+                pressed,
+                is_injected: key.flags.contains(LLKHF_INJECTED),
+                at: Instant::now(),
+            };
+            let meaning = BOARD.with_borrow_mut(|board| board.hear(&stroke, &is_key_down));
+            meaning.events.into_iter().for_each(notify);
+            if meaning.opens_menu {
+                // Not from here: while a hook is at work, no other key gets through.
+                let _ = PostThreadMessageW(GetCurrentThreadId(), WM_NO_MENU, WPARAM(0), LPARAM(0));
+            }
+            if meaning.is_kept {
                 return LRESULT(1);
             }
         }
     }
     CallNextHookEx(None, code, message, data)
-}
-
-/// Caps Lock, while it is the key to hold.
-fn is_reserved(key: u32) -> bool {
-    key == u32::from(VK_CAPITAL.0)
-        && WATCHED.with_borrow(|watched| watched.iter().any(|watched| watched.key == key))
-}
-
-fn track(watched: &mut Watched, key: u32, pressed: bool) -> Option<HotkeyEvent> {
-    if key == watched.key {
-        let was_down = std::mem::replace(&mut watched.down, pressed);
-        let interrupted = watched.interrupted;
-        if pressed && !was_down {
-            watched.interrupted = false;
-            return Some(HotkeyEvent::Pressed(watched.action));
-        }
-        return (!pressed && was_down && !interrupted).then_some(HotkeyEvent::Released(watched.action));
-    }
-    if pressed && watched.down && !watched.interrupted {
-        watched.interrupted = true;
-        return Some(HotkeyEvent::Interrupted(watched.action));
-    }
-    None
 }
 
 pub(super) fn virtual_key(name: &str) -> Option<VIRTUAL_KEY> {
@@ -453,40 +584,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lone_modifier_ignores_repeats_and_combinations() {
-        let right_ctrl = u32::from(VK_RCONTROL.0);
-        let mut watched = Watched {
-            action: Action::Dictate,
-            key: right_ctrl,
-            down: false,
-            interrupted: false,
-        };
-        let mut press = |key: u32, down: bool| track(&mut watched, key, down);
-        assert_eq!(
-            press(right_ctrl, true),
-            Some(HotkeyEvent::Pressed(Action::Dictate))
-        );
-        assert_eq!(press(right_ctrl, true), None, "key repeat");
-        assert_eq!(
-            press(right_ctrl, false),
-            Some(HotkeyEvent::Released(Action::Dictate))
-        );
-
-        assert_eq!(
-            press(right_ctrl, true),
-            Some(HotkeyEvent::Pressed(Action::Dictate))
-        );
-        assert_eq!(
-            press(0x43, true),
-            Some(HotkeyEvent::Interrupted(Action::Dictate)),
-            "Ctrl+C"
-        );
-        assert_eq!(press(0x43, true), None);
-        assert_eq!(press(right_ctrl, false), None, "already interrupted");
-        assert_eq!(press(0x43, true), None, "other keys alone are ignored");
-    }
-
-    #[test]
     fn escape_belongs_to_bolo_only_while_it_is_wanted() {
         let key = u32::from(VK_ESCAPE.0);
         let mut escape = Escape::default();
@@ -511,10 +608,20 @@ mod tests {
         let shortcut = || Shortcut::parse("Ctrl+Alt+Shift+F23").unwrap();
         let first = Hotkeys::start(|_| {}).unwrap();
         let second = Hotkeys::start(|_| {}).unwrap();
-        first.bind(Action::Dictate, Some(shortcut())).unwrap();
+        first.bind(Action::NextMode, Some(shortcut())).unwrap();
+        assert_eq!(
+            second.bind(Action::NextMode, Some(shortcut())),
+            Err(PlatformError::ShortcutTaken("Ctrl+Alt+Shift+F23".into()))
+        );
+        // A key to hold works in spite of that, and the user is told.
         assert_eq!(
             second.bind(Action::Dictate, Some(shortcut())),
-            Err(PlatformError::ShortcutTaken("Ctrl+Alt+Shift+F23".into()))
+            Err(PlatformError::ShortcutShared("Ctrl+Alt+Shift+F23".into()))
+        );
+        assert_eq!(
+            second.bind(Action::Assistant, Some(shortcut())),
+            Err(PlatformError::ShortcutTaken("Ctrl+Alt+Shift+F23".into())),
+            "it belongs to dictation"
         );
         drop(first);
         second.bind(Action::Dictate, Some(shortcut())).unwrap();

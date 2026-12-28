@@ -128,6 +128,7 @@ fn plain_colour(window: &WebviewWindow) -> Color {
 pub fn show_main(app: &AppHandle) {
     MAIN_TURN.fetch_add(1, Ordering::SeqCst);
     let state = Arc::clone(&app.state::<Arc<AppState>>());
+    updates::look_soon(&state);
     // A window cannot be made while a click or a menu is being handled.
     std::thread::spawn(move || {
         let _turn = lock(&MAIN_CHANGES);

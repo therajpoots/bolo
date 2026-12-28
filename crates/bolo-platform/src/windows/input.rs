@@ -113,6 +113,12 @@ pub fn release_modifiers() {
     }
 }
 
+/// Alt or the Windows key alone opens a menu when it is let go, unless there was
+/// another key in between.
+pub(super) fn press_nothing() {
+    let _ = send(&[key(UNASSIGNED, false), key(UNASSIGNED, true)]);
+}
+
 pub(super) fn press(modifiers: &[VIRTUAL_KEY], main: VIRTUAL_KEY) -> Result<()> {
     let mut inputs: Vec<INPUT> = modifiers.iter().map(|modifier| key(*modifier, false)).collect();
     inputs.push(key(main, false));

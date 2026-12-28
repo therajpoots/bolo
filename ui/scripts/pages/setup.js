@@ -184,7 +184,7 @@ export function firstRun(container, head, onReady) {
       state.update.supported &&
         row(
           "Look for new versions",
-          "Once a day Bolo asks GitHub and gets a new version ready. You decide whether to install it.",
+          "Every half hour Bolo asks GitHub and gets a new version ready. You decide whether to install it.",
           toggle("Look for new versions", state.config.updates.automatic, (value) =>
             saveConfig((config) => (config.updates.automatic = value)).catch(draw),
           ),

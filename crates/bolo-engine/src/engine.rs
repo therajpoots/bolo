@@ -116,6 +116,12 @@ pub struct RunOptions {
     /// Spelling hints for Whisper models: names, jargon, preferred romanisation.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// How freely a Whisper model picks the next word. 0 takes the likeliest one.
+    #[serde(default)]
+    pub temperature: f32,
+    /// The model writes everything in Latin letters, so any others are a mistake.
+    #[serde(default)]
+    pub latin_only: bool,
 }
 
 fn text(pointer: *const c_char) -> String {
@@ -306,6 +312,11 @@ impl Model {
         }
     }
 
+    /// Whether hints and the temperature make a difference.
+    pub fn is_whisper(&self) -> bool {
+        self.accepts_whisper_options()
+    }
+
     pub fn session(self: &Arc<Self>, threads: usize) -> Result<Session> {
         let mut raw = ptr::null_mut();
         // SAFETY: params are initialised by the library; the model outlives the
@@ -379,6 +390,10 @@ impl Drop for Session {
 }
 
 impl Session {
+    pub fn model(&self) -> &Model {
+        &self.model
+    }
+
     pub fn run(&mut self, samples: &[f32], options: &RunOptions) -> Result<Transcript> {
         self.run_with(samples, options, &AtomicBool::new(false))
     }
@@ -413,6 +428,11 @@ impl Session {
             // Dictation chunks stand alone. Carrying tokens over from the last
             // chunk is what makes Whisper repeat itself.
             whisper.condition_on_prev_tokens = false;
+            // When the engine is not sure, it tries again on its own and picks words
+            // more and more at random, up to 1.0. That is how Korean and Chinese
+            // got into the middle of sentences. The worker has a better second try.
+            whisper.temperature = options.temperature;
+            whisper.temperature_inc = 0.0;
             if let Some(prompt) = &prompt {
                 whisper.initial_prompt = prompt.as_ptr();
             }

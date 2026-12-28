@@ -8,12 +8,12 @@
 use std::ffi::c_void;
 
 use windows::core::BOOL;
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, TRUE};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, TRUE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumWindows, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    SetForegroundWindow, ShowWindowAsync, ASFW_ANY, GWL_EXSTYLE, SW_RESTORE, WS_EX_TOOLWINDOW,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
+    SetForegroundWindow, ShowWindowAsync, ASFW_ANY, GWL_EXSTYLE, SW_RESTORE, WM_CLOSE, WS_EX_TOOLWINDOW,
 };
 
 use super::{input, rights};
@@ -110,6 +110,13 @@ pub fn bring(window: isize) {
         }
         let _ = SetForegroundWindow(window);
     }
+}
+
+/// The same as a click on its X. Returns whether the window was told.
+pub fn close(window: isize) -> bool {
+    let window = HWND(window as *mut c_void);
+    // SAFETY: with a window that is gone, this just fails.
+    unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
 }
 
 #[cfg(test)]

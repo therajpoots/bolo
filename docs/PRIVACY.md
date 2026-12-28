@@ -8,7 +8,7 @@ no telemetry and no crash report. Nothing you say or write ever leaves it.
 | What | When | Where |
 |---|---|---|
 | Downloading models and engines | only when you press Download or run `bolo-cli setup` | `huggingface.co` and `github.com` and their download servers |
-| Looking for a new version of Bolo, and downloading it | a minute after the start and then once a day, unless you switch it off under *Settings → About* | `github.com` and its download servers; `api.github.com` if that does not work |
+| Looking for a new version of Bolo, and downloading it | after the start, then every half hour and when you open the window, unless you switch it off under *Settings → About* | `github.com` and its download servers; `api.github.com` if that does not work |
 | Your own Ollama or llama.cpp server | only if you choose it | this computer; the local network only after *Settings → Privacy → Allow local network* |
 
 Nothing else, and three independent locks enforce it.
@@ -64,15 +64,18 @@ if you installed the MSIX package, Windows chooses the folder and removes it tog
 | `logs` | Messages of the language engine about loading and speed, not your text |
 | `updates`, `memory.json` | A new version that waits for your answer, and what you answered |
 
-While text is pasted it is on the clipboard for about a second. It is marked so that Windows
-does not put it in the clipboard history or sync it to other devices.
+What you dictate is also copied to the clipboard, so that you can paste it again if it went to the
+wrong place. Windows then keeps it in the clipboard history (`Win+V`) and, if you use that, syncs it to your
+other devices, like everything you copy. *Settings → Inserting text → Also copy it to the clipboard*
+switches this off. Then the text is on the clipboard for about a second while it is pasted, marked so that
+Windows does neither, and what you had copied before is put back.
 
 ## The keyboard
 
-To notice one held key such as Right Ctrl, Bolo has to use a Windows keyboard hook. It compares key
-codes with that one key and keeps nothing. With a combination or a function key there is no hook, and
-Windows itself reports only that shortcut, except while the bar, the orb or the mini is on the screen: then the
-hook is there for *Esc*, which sends them away. The key of the assistant works in the same way.
+To notice a held key such as Right Ctrl, or keys that are held together such as Ctrl+Space, Bolo has to use a
+Windows keyboard hook. It compares key codes with those keys and keeps nothing. For a function key there is
+no hook, and Windows itself reports only that key, except while the bar, the orb or the mini is on the screen:
+then the hook is there for *Esc*, which sends them away.
 
 ## The screen
 

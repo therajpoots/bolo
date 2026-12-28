@@ -1,6 +1,7 @@
 """Holds the keys, speaks, and presses Escape at every moment, as a user would.
 
     python test_overlay.py <folder with bolo.exe and bolo-cli.exe>
+    python test_overlay.py <folder> count    only counts how often Ctrl+Space works
 
 For a computer that nobody uses: it takes the keyboard and the mouse for a few
 minutes. A recording stands in for the voice, and a small server for a slow
@@ -30,6 +31,7 @@ RECORDING = Path(__file__).resolve().parents[1] / "audio" / "roman-urdu.flac"
 KEY_UP, EXTENDED = 2, 1
 RIGHT_CTRL = (0xA3, EXTENDED)
 F8 = (0x77, 0)
+SPACE = (0x20, 0)
 CTRL, SHIFT, M, ESCAPE = (0xA2, 0), (0xA0, 0), (0x4D, 0), (0x1B, 0)
 SLOW = 6
 PORT = 8099
@@ -74,6 +76,29 @@ def click(x, y):
     user32.SetCursorPos(x, y)
     user32.mouse_event(2, 0, 0, 0, 0)
     user32.mouse_event(4, 0, 0, 0, 0)
+
+
+def hold(first, second, gap, seconds, slip=0.0, first_up=None):
+    """Hold two keys together. `slip` is how much sooner one finger is up."""
+    first_up = first_up or second
+    press(first)
+    time.sleep(gap)
+    press(second)
+    time.sleep(seconds)
+    let_go(first_up)
+    time.sleep(slip)
+    let_go(first if first_up is second else second)
+
+
+def clipboard():
+    """The text on the clipboard."""
+    script = "Get-Clipboard -Raw"
+    done = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True, encoding="utf-8")
+    return done.stdout.strip()
+
+
+def set_clipboard(text):
+    subprocess.run(["powershell", "-NoProfile", "-Command", f"Set-Clipboard '{text}'"], check=True)
 
 
 def windows_called(title):
@@ -170,6 +195,9 @@ class Notepad:
     def text(self):
         return self.read()["text"].strip()
 
+    def spaces(self):
+        return self.read()["text"].count(" ")
+
     def escapes(self):
         return self.read()["escapes"]
 
@@ -214,6 +242,8 @@ class SlowModel(BaseHTTPRequestHandler):
     asked = threading.Event()
     delay = SLOW
     reply = "Too late."
+    # When somebody hung up before the answer was ready.
+    left_alone = threading.Event()
 
     @classmethod
     def start(cls):
@@ -239,7 +269,19 @@ class SlowModel(BaseHTTPRequestHandler):
         # Getting ready asks for no more than ten.
         if json.loads(request).get("max_tokens", 0) > 10:
             self.asked.set()
-            time.sleep(self.delay)
+            end = time.monotonic() + self.delay
+            self.connection.settimeout(0.05)
+            while time.monotonic() < end:
+                try:
+                    if self.connection.recv(1) == b"":
+                        self.left_alone.set()
+                        return
+                except TimeoutError:
+                    pass
+                except OSError:
+                    self.left_alone.set()
+                    return
+            self.connection.settimeout(None)
         self.answer({"choices": [{"message": {"content": self.reply}, "finish_reason": "stop"}]})
 
     def log_message(self, *_):
@@ -298,6 +340,10 @@ class Bolo:
     def history(self):
         with sqlite3.connect(self.folder / "data" / "history.db") as database:
             return database.execute("SELECT raw_text, final_text, notice FROM entries ORDER BY id").fetchall()
+
+    def modes(self):
+        with sqlite3.connect(self.folder / "data" / "history.db") as database:
+            return [mode for (mode,) in database.execute("SELECT mode FROM entries ORDER BY id")]
 
 
 def speak(seconds, key=RIGHT_CTRL):
@@ -472,6 +518,169 @@ def test_assistant(bolo, notepad, folder):
     subprocess.run(["taskkill", "/IM", "notepad.exe", "/F"], capture_output=True)
 
 
+COMBINATION = {"dictate": "RightCtrl", "assistant": "Ctrl+Space"}
+WITH_MODEL = {"provider": "llama_cpp", "llama_cpp_url": f"http://127.0.0.1:{PORT}", "timeout_ms": 20000}
+
+
+def count_combinations(bolo, notepad):
+    """Hold Ctrl+Space in every way in which two fingers come down and go up. Returns
+    how often it was a command, and what went wrong."""
+    SlowModel.delay = 0.1
+    SlowModel.reply = json.dumps({"steps": [], "unsupported": "Bolo does not delete files."})
+    bolo.start("--hidden", version=4, hotkeys=COMBINATION, llm=WITH_MODEL, interface={"overlay_design": "bar"})
+    time.sleep(8)
+    notepad.focus()
+    ways = [
+        (first, second, gap, first_up)
+        for ctrl in (RIGHT_CTRL, CTRL)
+        for first, second in ((ctrl, SPACE), (SPACE, ctrl))
+        for gap, first_up in ((0.0, ctrl), (0.03, SPACE), (0.12, ctrl), (0.4, SPACE))
+    ]
+    names = {RIGHT_CTRL: "Right Ctrl", CTRL: "Left Ctrl", SPACE: "Space"}
+    problems = []
+    for first, second, gap, first_up in ways:
+        before, spaces, text = len(bolo.modes()), notepad.spaces(), notepad.text()
+        hold(first, second, gap, 2.3, 0.15, first_up)
+        end = time.monotonic() + 25
+        while len(bolo.modes()) == before and time.monotonic() < end:
+            time.sleep(0.05)
+        time.sleep(0.4)
+        came = bolo.modes()[before:]
+        typed = notepad.spaces() - spaces
+        # Nobody can take back a space that came before Ctrl.
+        expected = 1 if first is SPACE else 0
+        what = f"{names[first]}, {gap * 1000:.0f} ms, {names[second]}; {names[first_up]} up first"
+        fine = came == ["Assistant"] and typed <= expected and notepad.text() == text
+        print(f"        {'works ' if fine else 'FAILS '} {what}: {came or 'nothing'}, {typed} spaces typed", flush=True)
+        if not fine:
+            problems.append(what)
+    return len(ways), problems
+
+
+def test_combination(bolo, notepad):
+    count, problems = count_combinations(bolo, notepad)
+    check(f"Ctrl+Space works {count} times out of {count}", not problems, problems)
+    photograph("combination")
+    # Right Ctrl alone still dictates.
+    before = notepad.text()
+    speak(2.5)
+    let_go(RIGHT_CTRL)
+    wait_for("and Right Ctrl alone still dictates", lambda: notepad.text() != before, 60)
+    check("as a dictation", bolo.modes()[-1] != "Assistant", bolo.modes()[-1])
+
+
+def test_answers(bolo, notepad):
+    """A slow tap of two keys is a yes, and thinking can be stopped."""
+    draft = "Two keys said yes"
+    SlowModel.delay = 0.2
+    SlowModel.reply = json.dumps({"steps": [{"action": "write", "text": draft}]})
+    bolo.start("--hidden", version=4, hotkeys=COMBINATION, llm=WITH_MODEL, interface={"overlay_design": "bar"})
+    time.sleep(8)
+    notepad.focus()
+    before = notepad.text()
+
+    SlowModel.asked.clear()
+    hold(SPACE, RIGHT_CTRL, 0.02, 2.5, 0.05)
+    wait_for("Space and Ctrl together ask the assistant", SlowModel.asked.is_set, 60)
+    time.sleep(1.5)
+    check("it asks before it writes", bool(overlays()) and draft not in notepad.text())
+    hold(RIGHT_CTRL, SPACE, 0.08, 0.3, 0.05)
+    wait_for("a slow tap is a yes", lambda: draft in notepad.text(), 6, lambda: f"{notepad.text()!r} {bolo.history()[-1]}")
+    wait_for("and the bar leaves", lambda: not overlays(), 6)
+
+    # Escape while it thinks: the model is free again at once.
+    SlowModel.delay = 20
+    SlowModel.asked.clear()
+    SlowModel.left_alone.clear()
+    hold(RIGHT_CTRL, SPACE, 0.03, 2.5, 0.05)
+    wait_for("it thinks about the next command", SlowModel.asked.is_set, 60)
+    goes_away("while it thinks")
+    wait_for("the model does not go on for nobody", SlowModel.left_alone.is_set, 3)
+    before = notepad.text()
+    begun = time.monotonic()
+    speak(2.5)
+    let_go(RIGHT_CTRL)
+    wait_for("the next dictation does not wait for it", lambda: notepad.text() != before, 15)
+    print(f"        {time.monotonic() - begun:.1f} s with the speaking", flush=True)
+    SlowModel.delay = 0.2
+
+
+def test_clipboard(bolo, notepad):
+    """The words stay on the clipboard, unless that is switched off."""
+    for keeps in (True, False):
+        bolo.start("--hidden", version=4, output={"keep_copy": keeps})
+        time.sleep(8)
+        set_clipboard("copied before")
+        notepad.focus()
+        before = notepad.text()
+        speak(2.5)
+        let_go(RIGHT_CTRL)
+        wait_for("the words arrive", lambda: notepad.text() != before, 60)
+        time.sleep(2)
+        words = notepad.text()[len(before):].strip()
+        expected = words if keeps else "copied before"
+        what = "can be pasted once more" if keeps else "leave the clipboard alone if that is wanted"
+        check(f"and {what}", clipboard() == expected, f"{clipboard()!r} instead of {expected!r}")
+
+
+def say(words, file):
+    """The computer's own voice, written to a file."""
+    script = (
+        "Add-Type -AssemblyName System.Speech;"
+        "$voice = New-Object System.Speech.Synthesis.SpeechSynthesizer;"
+        f"$voice.SetOutputToWaveFile('{file}'); $voice.Speak('{words}'); $voice.Dispose()"
+    )
+    subprocess.run(["powershell", "-NoProfile", "-Command", script], check=True)
+
+
+def test_closing(bolo, notepad, folder):
+    """An app is closed only after a yes, which can be a tap or a word."""
+    letter = folder / "letter.txt"
+    letter.write_text("Dear Sir", encoding="utf-8")
+    voice, answer = folder / "voice.wav", folder / "yes.wav"
+    say("Yes.", answer)
+    is_open = lambda: any("Dear Sir" in text for text in texts_in_notepad().values())
+
+    def open_letter():
+        subprocess.Popen(["notepad.exe", str(letter)])
+        wait_for("a letter is open in Notepad", is_open, 20)
+
+    def ask():
+        say("Close Notepad.", voice)
+        bolo.start(
+            "--hidden",
+            version=4,
+            hotkeys=COMBINATION,
+            audio={"microphone": f"file:{voice}"},
+            interface={"overlay_design": "bar"},
+        )
+        time.sleep(8)
+        hold(CTRL, SPACE, 0.03, 2.5, 0.05)
+        # Its question stays for 25 seconds.
+        time.sleep(10)
+        check("it asks before it closes anything", bool(overlays()) and is_open(), str(bolo.history()[-1:]))
+        return time.monotonic()
+
+    open_letter()
+    ask()
+    photograph("assistant-closing")
+    goes_away("when nothing should be closed")
+    time.sleep(1)
+    check("and Notepad stays", is_open())
+    ask()
+    hold(CTRL, SPACE, 0.03, 0.1, 0.03)
+    wait_for("after a tap it is closed", lambda: not texts_in_notepad(), 10, lambda: str(bolo.history()[-1]))
+
+    open_letter()
+    asked = ask()
+    shutil.copy(answer, voice)
+    # The microphone, or the file that stands for it, is opened anew after 20 seconds.
+    time.sleep(max(0, asked + 12 - time.monotonic()))
+    hold(CTRL, SPACE, 0.03, 2.0, 0.05)
+    wait_for("after a spoken yes as well", lambda: not texts_in_notepad(), 20, lambda: str(bolo.history()[-1]))
+    notepad.focus()
+
+
 def test_problem(bolo, notepad):
     bolo.start("--hidden", audio={"microphone": "file:nothing.flac"})
     time.sleep(8)
@@ -516,7 +725,7 @@ def test_designs(bolo):
     wait_for("the window comes back", lambda: find_page("Bolo").run(drawn) == 6, 30)
 
 
-def main(source):
+def main(source, only_count=False):
     folder = Path(tempfile.mkdtemp(prefix="bolo-overlay-"))
     program = folder / "Bolo"
     shutil.copytree(source, program)
@@ -526,7 +735,15 @@ def main(source):
     notepad = Notepad(folder)
     bolo = Bolo(program)
     try:
+        if only_count:
+            count, problems = count_combinations(bolo, notepad)
+            print(f"Ctrl+Space works {count - len(problems)} times out of {count}.")
+            return
         test_dictation(bolo, notepad)
+        test_combination(bolo, notepad)
+        test_answers(bolo, notepad)
+        test_clipboard(bolo, notepad)
+        test_closing(bolo, notepad, folder)
         test_bar(bolo, notepad)
         test_escape(bolo, notepad)
         test_rewriting(bolo, notepad)
@@ -534,8 +751,8 @@ def main(source):
         test_problem(bolo, notepad)
         test_designs(bolo)
     finally:
-        let_go(RIGHT_CTRL)
-        let_go(F8)
+        for key in (RIGHT_CTRL, CTRL, SPACE, F8):
+            let_go(key)
         photograph("last")
         bolo.stop()
         notepad.process.kill()
@@ -546,4 +763,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "--notepad":
         be_notepad(sys.argv[2])
     else:
-        main(Path(sys.argv[1]).resolve())
+        main(Path(sys.argv[1]).resolve(), "count" in sys.argv[2:])

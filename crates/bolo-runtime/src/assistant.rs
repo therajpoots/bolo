@@ -1,11 +1,12 @@
-//! Carries out the steps of the assistant on the desktop. Bolo opens an app, waits
-//! until its window is in front, and writes only there, in a new document if the
-//! app has any. If anything is not as it expects, it stops, and what was not
-//! written is on the clipboard.
+//! Decides what to do about a command, and carries out the steps on the desktop.
+//! Bolo opens an app, waits until its window is in front, and writes only there, in
+//! a new document if the app has any. If anything is not as it expects, it stops,
+//! and what was not written is on the clipboard.
 
 use std::time::{Duration, Instant};
 
 use bolo_core::assistant::{self, Plan, Step};
+use bolo_core::commands::{self, THIS};
 use bolo_core::config::Config;
 use bolo_platform::{AppInfo, Desktop, InstalledApp, Shortcut};
 
@@ -16,12 +17,17 @@ const fn time(real: u64, in_tests: u64) -> Duration {
     Duration::from_millis(if cfg!(test) { in_tests } else { real })
 }
 
-/// An app gets this long to come to the front, …
-const APP_TIME: Duration = time(12_000, 1_500);
+/// An app gets this long to come to the front if a text is to go there. A big one
+/// needs that on a busy computer. …
+const APP_TIME: Duration = time(30_000, 1_500);
+/// If nothing is to be done with it, it may come when it is ready.
+const JUST_OPENED: Duration = time(6_000, 700);
 /// … and after this long Bolo helps, because Windows may have refused it.
 const BY_ITSELF: Duration = time(1_500, 300);
 /// It has to stay there this long, so that it is ready for text.
 const SETTLE: Duration = time(600, 60);
+/// A window that is there already comes to the front within this time.
+const SHOWN: Duration = time(700, 60);
 /// If it was open already, a new window may take this long to come.
 const NEW_WINDOW: Duration = time(1_800, 400);
 /// An editor gets this long to show an empty document. …
@@ -30,7 +36,109 @@ const DOCUMENT_TIME: Duration = time(9_000, 1_500);
 const STARTING: Duration = time(1_500, 200);
 /// … and one that did not hear Ctrl+N gets it again.
 const AGAIN: Duration = time(2_500, 500);
+/// A window gets this long to close, before it probably asks something.
+const CLOSING: Duration = time(4_000, 300);
 const LOOK: Duration = time(80, 10);
+
+/// What to do about a command. The usual ones are understood without the language
+/// model, which `ask` stands for. `front` is the window that was in front when the
+/// command was given.
+pub fn decide(
+    desktop: &dyn Desktop,
+    front: Option<&AppInfo>,
+    said: &str,
+    ask: impl FnOnce() -> Result<Plan, String>,
+) -> Result<Plan, String> {
+    if !commands::is_command(said) {
+        return Ok(refused("No command was heard."));
+    }
+    let apps = desktop.installed_apps();
+    let names: Vec<&str> = apps.iter().map(|app| app.name.as_str()).collect();
+    let mut plan = match commands::plan(said, &names) {
+        Some(plan) => plan,
+        None => ask()?,
+    };
+    look_before_closing(desktop, front, &mut plan);
+    Ok(plan)
+}
+
+fn refused(reason: impl Into<String>) -> Plan {
+    Plan {
+        refusal: Some(reason.into()),
+        ..Plan::default()
+    }
+}
+
+/// Find out what would be closed, and what the user should know before that.
+fn look_before_closing(desktop: &dyn Desktop, front: Option<&AppInfo>, plan: &mut Plan) {
+    let mut warnings = Vec::new();
+    let mut steps = Vec::new();
+    let mut closed_already = String::new();
+    for mut step in std::mem::take(&mut plan.steps) {
+        let Step::CloseApp { app, window } = &mut step else {
+            steps.push(step);
+            continue;
+        };
+        let windows = if app == THIS {
+            let Some(front) = front.filter(|front| !front.title.is_empty()) else {
+                *plan = refused("There is no app in front that could be closed.");
+                return;
+            };
+            *app = assistant::app_of(&front.executable, &front.title);
+            *window = Some(front.window);
+            vec![front.clone()]
+        } else {
+            its_windows(desktop, app)
+        };
+        if windows.is_empty() {
+            // There may be more to do.
+            closed_already = format!("{app} is not open.");
+            continue;
+        }
+        let is_windows = |window: &AppInfo| assistant::is_part_of_windows(&window.executable, &window.title);
+        let refusal = if windows.iter().any(is_windows) {
+            Some("That is part of Windows, so Bolo leaves it alone.".to_owned())
+        } else if windows.iter().any(is_bolo) {
+            Some("To end Bolo, right-click its icon next to the clock.".to_owned())
+        } else if windows.iter().all(|window| window.elevated) {
+            Some(format!("{app} runs as administrator, so only you can close it."))
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            *plan = refused(refusal);
+            return;
+        }
+        let unsaved: Vec<String> = windows
+            .iter()
+            .filter(|window| assistant::has_unsaved_changes(&window.title))
+            .map(|window| format!("\u{201c}{}\u{201d}", assistant::document_of(&window.title)))
+            .collect();
+        match unsaved.len() {
+            0 if windows.len() > 1 => warnings.push(format!("It has {} windows.", windows.len())),
+            0 => {}
+            1 => warnings.push(format!("{} has unsaved changes!", unsaved[0])),
+            _ => warnings.push(format!("These have unsaved changes: {}!", unsaved.join(", "))),
+        }
+        steps.push(step);
+    }
+    if steps.is_empty() && !closed_already.is_empty() {
+        *plan = refused(closed_already);
+        return;
+    }
+    plan.steps = steps;
+    plan.doubts.splice(0..0, warnings);
+}
+
+fn its_windows(desktop: &dyn Desktop, app: &str) -> Vec<AppInfo> {
+    let mut windows = desktop.windows();
+    windows.retain(|window| assistant::is_own_window(app, &window.executable, &window.title));
+    windows
+}
+
+fn is_bolo(window: &AppInfo) -> bool {
+    window.is_bolo || window.executable.eq_ignore_ascii_case("bolo.exe")
+}
 
 /// Where the next text goes.
 enum Target {
@@ -54,6 +162,8 @@ pub struct Hand<'a> {
     pub report: &'a dyn Fn(String),
     /// Whether the user pressed Escape meanwhile.
     pub is_stopped: &'a dyn Fn() -> bool,
+    /// Whether the user has gone on to something else.
+    pub is_awaited: &'a dyn Fn() -> bool,
 }
 
 impl Hand<'_> {
@@ -70,6 +180,9 @@ impl Hand<'_> {
                 if !assistant::has_documents(&app.name) {
                     remark = format!("The text went where the cursor is in {}.", app.name);
                 }
+            }
+            if let Step::CloseApp { app, .. } = step {
+                remark = format!("{app} is closed.");
             }
         }
         Ok(remark)
@@ -97,8 +210,51 @@ impl Hand<'_> {
                     .open_page(&assistant::search_address(&self.config.assistant.search, query));
                 *target = Target::Page;
             }
+            Step::OpenFolder { folder } => {
+                (self.report)(format!("Opening {}", folder.name()));
+                self.desktop.open_folder(*folder);
+                *target = Target::Front;
+            }
+            Step::CloseApp { app, window } => {
+                (self.report)(format!("Closing {app}"));
+                self.close(app, *window)?;
+                *target = Target::Front;
+            }
         }
         Ok(())
+    }
+
+    /// Close one window, or all of an app. What asks whether to save stays open, and
+    /// comes to the front.
+    fn close(&self, app: &str, only: Option<isize>) -> Result<(), String> {
+        let open = || {
+            let mut windows = match only {
+                Some(_) => self.desktop.windows(),
+                None => its_windows(self.desktop, app),
+            };
+            windows.retain(|window| only.is_none_or(|only| window.window == only) && !is_bolo(window));
+            windows
+        };
+        for window in open() {
+            self.desktop
+                .close(&window)
+                .map_err(|problem| problem.to_string())?;
+        }
+        let begun = Instant::now();
+        loop {
+            let left = open();
+            let Some(window) = left.first() else {
+                return Ok(());
+            };
+            if begun.elapsed() >= CLOSING {
+                self.desktop.bring_forward(window);
+                return Err(format!(
+                    "{app} is still open. It probably asks whether to save your work."
+                ));
+            }
+            self.go_on()?;
+            std::thread::sleep(LOOK);
+        }
     }
 
     fn go_on(&self) -> Result<(), String> {
@@ -148,6 +304,9 @@ impl Hand<'_> {
                 return Ok(Target::Page);
             }
         };
+        if !for_text && self.show(&app) {
+            return Ok(Target::Front);
+        }
         let its_windows = || {
             let mut windows = self.desktop.windows();
             windows.retain(|window| belongs(&app, window));
@@ -165,6 +324,11 @@ impl Hand<'_> {
         let mut was_in_front = false;
         while begun.elapsed() < APP_TIME {
             self.go_on()?;
+            // Nothing waits for it. Some apps take their time, or stay next to the
+            // clock, and that is no failure.
+            if !for_text && (begun.elapsed() > JUST_OPENED || !(self.is_awaited)()) {
+                return Ok(Target::Front);
+            }
             let front = self.in_front(&app);
             was_in_front |= front.is_some();
             // An app with a single window shows the one it had.
@@ -191,6 +355,29 @@ impl Hand<'_> {
             std::thread::sleep(LOOK);
         }
         Err(format!("{} did not come to the front.", app.name))
+    }
+
+    /// Bring an app to the front that is open already. A second Blender is not what
+    /// somebody wants who says "open Blender", unless the first one is in front.
+    fn show(&self, app: &InstalledApp) -> bool {
+        let mut open = its_windows(self.desktop, &app.name);
+        open.retain(|window| !assistant::is_part_of_windows(&window.executable, &window.title));
+        let front = || self.desktop.foreground_app().map(|front| front.window);
+        let Some(window) = open.first() else {
+            return false;
+        };
+        if open.iter().any(|window| front() == Some(window.window)) {
+            return false;
+        }
+        self.desktop.bring_forward(window);
+        let begun = Instant::now();
+        while begun.elapsed() < SHOWN {
+            if front() == Some(window.window) {
+                return true;
+            }
+            std::thread::sleep(LOOK);
+        }
+        false
     }
 
     fn write(&self, text: &str, target: &mut Target) -> Result<(), String> {
@@ -289,6 +476,7 @@ mod tests {
     use std::cell::Cell;
     use std::sync::Mutex;
 
+    use bolo_core::assistant::Folder;
     use bolo_platform::{Connection, InsertOptions, Permission};
 
     /// A desktop on which apps open when they are started. Nothing real happens.
@@ -304,6 +492,8 @@ mod tests {
         does_not_open: bool,
         /// What it shows after Ctrl+N; nothing if it does not listen.
         new_document: &'static str,
+        /// It asks whether to save instead of closing.
+        does_not_close: bool,
         done: Mutex<Vec<String>>,
     }
 
@@ -349,6 +539,15 @@ mod tests {
             let mut windows = self.windows.lock().unwrap();
             windows.retain(|other| other.window != window.window);
             windows.insert(0, window.clone());
+        }
+
+        fn close(&self, window: &AppInfo) -> bolo_platform::Result<()> {
+            self.note(format!("close {}", window.title));
+            if !self.does_not_close {
+                let mut windows = self.windows.lock().unwrap();
+                windows.retain(|other| other.window != window.window);
+            }
+            Ok(())
         }
 
         fn insert(&self, text: &str, _options: &InsertOptions) -> bolo_platform::Result<()> {
@@ -424,6 +623,10 @@ mod tests {
             self.note(format!("page {address}"));
         }
 
+        fn open_folder(&self, folder: Folder) {
+            self.note(format!("folder {}", folder.name()));
+        }
+
         fn connections(&self) -> Option<Vec<Connection>> {
             None
         }
@@ -449,6 +652,7 @@ mod tests {
             config: &Config::default(),
             report: &|_| {},
             is_stopped,
+            is_awaited: &|| true,
         };
         hand.carry_out(&Plan {
             steps,
@@ -615,6 +819,137 @@ mod tests {
             ["launch Calculator for text", "copy Agenda"],
             "nothing written into Blender"
         );
+    }
+
+    #[test]
+    fn an_app_that_is_open_is_shown_and_not_started_twice() {
+        let desktop = Pretend::new("notepad.exe", "Untitled - Notepad");
+        let behind = [
+            window(2, "chrome.exe", "Mail - Google Chrome"),
+            window(3, "chrome.exe", "News - Google Chrome"),
+        ];
+        desktop.windows.lock().unwrap().extend(behind);
+        act(&desktop, vec![open("Chrome")]).unwrap();
+        assert_eq!(desktop.done(), ["bring Mail - Google Chrome"]);
+        // It is in front now, so another window is wanted.
+        act(&desktop, vec![open("Chrome")]).unwrap();
+        assert_eq!(desktop.done().last().unwrap(), "launch Google Chrome");
+        // A draft needs a document of its own.
+        let desktop = Pretend::new("blender.exe", "Blender");
+        desktop
+            .windows
+            .lock()
+            .unwrap()
+            .push(window(2, "notepad.exe", "passwords.txt - Notepad"));
+        act(&desktop, vec![open("Notepad"), agenda()]).unwrap();
+        assert_eq!(desktop.done()[0], "launch Notepad for text");
+    }
+
+    #[test]
+    fn folders_open_in_the_file_manager() {
+        let desktop = Pretend::new("blender.exe", "Blender");
+        let folder = Folder::Downloads;
+        act(&desktop, vec![Step::OpenFolder { folder }]).unwrap();
+        assert_eq!(desktop.done(), ["folder Downloads"]);
+    }
+
+    #[test]
+    fn an_app_that_takes_its_time_is_no_failure() {
+        let mut desktop = Pretend::new("blender.exe", "Blender");
+        desktop.does_not_open = true;
+        let begun = Instant::now();
+        assert_eq!(act(&desktop, vec![open("Calculator")]), Ok(String::new()));
+        assert!(begun.elapsed() < APP_TIME, "nobody has to wait for it");
+    }
+
+    fn command(desktop: &Pretend, said: &str) -> Plan {
+        let front = desktop.foreground_app();
+        decide(
+            desktop,
+            front.as_ref(),
+            said,
+            || Err("the model was asked".into()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_usual_commands_need_no_model() {
+        let desktop = Pretend::new("blender.exe", "Blender");
+        let steps = command(&desktop, "can you open google chrome for me").steps;
+        assert_eq!(steps, [open("Google Chrome")]);
+        let asked = decide(&desktop, None, "write a letter to ali", || {
+            Err("the model was asked".into())
+        });
+        assert_eq!(asked, Err("the model was asked".into()));
+        // What a speech model hears in silence is not even asked about.
+        for noise in ["\u{bd}", "Thank you.", "you"] {
+            let plan = command(&desktop, noise);
+            assert!(plan.steps.is_empty() && plan.refusal.is_some(), "{noise}");
+        }
+        let time = command(&desktop, "what time is it").answer.unwrap();
+        assert!(time.starts_with("It is "), "{time}");
+    }
+
+    #[test]
+    fn unsaved_work_is_pointed_out_before_closing() {
+        let title = "* The Small Gate [D:\\gate.blend] - Blender 5.3.1";
+        let desktop = Pretend::new("blender.exe", title);
+        for said in ["close this program", "is ko band karo"] {
+            let plan = command(&desktop, said);
+            assert_eq!(
+                assistant::question(&plan),
+                "Close Blender 5.3.1. \u{201c}The Small Gate\u{201d} has unsaved changes! Tap the key again if it \
+                 is right, or Esc."
+            );
+            assert!(assistant::asks_first(&plan, true));
+        }
+        assert!(desktop.done().is_empty(), "nothing happens before the answer");
+
+        let refused = |said: &str| command(&desktop, said).refusal.unwrap_or_default();
+        assert_eq!(refused("close whatsapp"), "WhatsApp is not open.");
+        let rest = command(&desktop, "close whatsapp and open notepad");
+        assert_eq!(rest.steps, [open("Notepad")], "that is still to be done");
+        let bolo = Pretend::new("bolo.exe", "Bolo");
+        assert!(command(&bolo, "close this").refusal.is_some());
+        let taskbar = Pretend::new("explorer.exe", "Program Manager");
+        assert!(command(&taskbar, "close this").refusal.is_some());
+        let monitor = Pretend::new("pulse.exe", "Pulse");
+        monitor.windows.lock().unwrap()[0].elevated = true;
+        let refusal = command(&monitor, "close this").refusal.unwrap();
+        assert!(refusal.contains("administrator"), "{refusal}");
+    }
+
+    #[test]
+    fn only_what_was_meant_is_closed() {
+        let desktop = Pretend::new("chrome.exe", "Mail - Google Chrome");
+        desktop.windows.lock().unwrap().extend([
+            window(2, "chrome.exe", "News - Google Chrome"),
+            window(3, "code.exe", "chrome.md - Visual Studio Code"),
+        ]);
+        let plan = command(&desktop, "close this window");
+        assert_eq!(act(&desktop, plan.steps), Ok("Google Chrome is closed.".into()));
+        assert_eq!(desktop.done(), ["close Mail - Google Chrome"], "one of two");
+
+        let plan = command(&desktop, "chrome band karo");
+        assert_eq!(act(&desktop, plan.steps), Ok("Google Chrome is closed.".into()));
+        assert_eq!(desktop.done().last().unwrap(), "close News - Google Chrome");
+        let left = desktop.windows();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].executable, "code.exe");
+    }
+
+    #[test]
+    fn an_app_that_asks_whether_to_save_comes_to_the_front() {
+        let mut desktop = Pretend::new("winword.exe", "Thesis - Word");
+        desktop.does_not_close = true;
+        let plan = command(&desktop, "close word");
+        let problem = act(&desktop, plan.steps).unwrap_err();
+        assert!(
+            problem.contains("still open") && problem.contains("save"),
+            "{problem}"
+        );
+        assert_eq!(desktop.done(), ["close Thesis - Word", "bring Thesis - Word"]);
     }
 
     #[test]

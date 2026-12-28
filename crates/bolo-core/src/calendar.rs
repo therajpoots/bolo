@@ -45,6 +45,13 @@ fn names(word: &str) -> impl Iterator<Item = &'static str> + '_ {
         .map(|(english, _)| *english)
 }
 
+/// Whether it is the English name of a weekday or a month.
+pub fn is_name(word: &str) -> bool {
+    NAMES
+        .iter()
+        .any(|(english, _)| english.eq_ignore_ascii_case(word))
+}
+
 /// Weekdays and months in `written` that were not said: "dus tareekh" is not
 /// October 10. Both are lower-case words.
 pub fn not_said(said: &[String], written: &[String]) -> Vec<&'static str> {

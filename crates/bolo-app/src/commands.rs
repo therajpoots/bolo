@@ -18,6 +18,7 @@ use bolo_core::rewrite::{self, Outcome};
 use bolo_core::talk::Overview;
 use bolo_core::{notes, prompt, Config};
 use bolo_platform::{Permission, Shortcut};
+use bolo_runtime::assistant::decide;
 use bolo_runtime::files::Job;
 use bolo_runtime::language::{LanguageService, LanguageStatus};
 use bolo_runtime::meeting::{self, Loudness, Recording};
@@ -261,6 +262,8 @@ fn try_mode(state: App, mode: Mode, text: String, context: Option<String>) -> Ou
 struct PlanView {
     summary: String,
     steps: Vec<Step>,
+    /// If it was a question.
+    answer: Option<String>,
     refusal: Option<String>,
     /// Bolo would show the plan and wait for the key.
     asks: bool,
@@ -271,15 +274,20 @@ struct PlanView {
 #[tauri::command(async)]
 fn plan_assistant(state: App, text: String) -> Answer<PlanView> {
     let config = state.config();
-    let _hold = state.language.hold(true);
-    state.language.prepare(assistant::preamble());
-    let patience = Duration::from_secs(60);
-    let client = state.language.client(patience).map_err(sentence)?;
-    let plan = assistant::plan(&client, &text, patience)?;
+    // Behind this window is what the user would close with "close this".
+    let front = state.desktop.windows().into_iter().find(|window| !window.is_bolo);
+    let plan = decide(state.desktop.as_ref(), front.as_ref(), &text, || {
+        let _hold = state.language.hold(true);
+        state.language.prepare(assistant::preamble());
+        let patience = Duration::from_secs(60);
+        let client = state.language.client(patience).map_err(sentence)?;
+        assistant::plan(&client, &text, patience)
+    })?;
     Ok(PlanView {
         summary: assistant::describe(&plan),
         asks: assistant::asks_first(&plan, config.assistant.quick_drafts),
         steps: plan.steps,
+        answer: plan.answer,
         refusal: plan.refusal,
         doubts: plan.doubts,
     })

@@ -2,7 +2,7 @@
 //!
 //! | | Windows | macOS | Linux |
 //! |---|---|---|---|
-//! | Shortcuts | `RegisterHotKey`, key hook for a lone modifier | Carbon hot keys | X11 grabs |
+//! | Shortcuts | `RegisterHotKey`, key hook for keys to hold | Carbon hot keys | X11 grabs |
 //! | Insert text | clipboard + `SendInput` | clipboard + CGEvent | clipboard + XTest |
 //! | Selected text | UI Automation, then Ctrl+Insert | Cmd+C | Ctrl+C |
 //! | Permissions | privacy registry, administrator rights | instructions | instructions |
@@ -21,6 +21,7 @@ mod windows;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use bolo_core::assistant::Folder;
 use bolo_core::config::{InsertMethod, PasteKeys};
 use serde::Serialize;
 
@@ -42,6 +43,9 @@ pub enum PlatformError {
     BadShortcut(String),
     #[error("Another app already uses {0}. Choose a different shortcut in Settings.")]
     ShortcutTaken(String),
+    /// It works, but not for the other program any more.
+    #[error("Another app wants {0} as well. While Bolo runs, it belongs to Bolo. If you need it there, choose a different shortcut in Settings.")]
+    ShortcutShared(String),
     #[error("{app} runs as administrator, and Windows does not let other apps type into it. Your text is on the clipboard: press Ctrl+V.")]
     ElevatedTarget { app: String },
     #[error("The clipboard is locked by another app. Try again in a moment.")]
@@ -69,6 +73,13 @@ pub enum HotkeyEvent {
     Released(Action),
     /// The lone modifier turned out to be part of a normal key combination.
     Interrupted(Action),
+    /// The key of the first action turned out to be the beginning of a combination
+    /// that belongs to the second one: Right Ctrl, and then Space. Only the second
+    /// is told when the keys are let go.
+    Turned {
+        from: Action,
+        into: Action,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -149,6 +160,9 @@ pub struct InsertOptions {
     pub keys: PasteKeys,
     pub restore_clipboard: bool,
     pub restore_delay: Duration,
+    /// Leave the text on the clipboard as well, so that it can be pasted again if it
+    /// went to the wrong place. Then the clipboard is not restored.
+    pub keep_copy: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -204,6 +218,14 @@ pub trait Desktop: Send + Sync {
 
     /// Bring one of them to the front.
     fn bring_forward(&self, _window: &AppInfo) {}
+
+    /// Close one of them, as its X does. The app may first ask whether to save, and
+    /// then stays open until somebody answers.
+    fn close(&self, _window: &AppInfo) -> Result<()> {
+        Err(PlatformError::Other(
+            "Bolo closes apps only on Windows so far.".into(),
+        ))
+    }
 
     /// Press a combination of keys, such as Ctrl+N, in the app in front.
     fn press(&self, _shortcut: &Shortcut) -> Result<()> {
@@ -283,6 +305,9 @@ pub trait Desktop: Send + Sync {
 
     /// Open a web page in the user's browser.
     fn open_page(&self, address: &str);
+
+    /// Open one of the user's own folders in the file manager.
+    fn open_folder(&self, _folder: Folder) {}
 
     /// Every TCP socket on this computer, or `None` if the system does not say
     /// which process it belongs to.
