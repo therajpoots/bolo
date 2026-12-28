@@ -15,20 +15,28 @@ use super::live::Live;
 use super::window::{OnlyTestWindow, TestWindow};
 use super::{check_words, Bench, Verdict};
 
-/// Text arrives in another window by pasting and by typing, and the clipboard is
-/// put back.
+/// Text arrives in another window by pasting and by typing. The clipboard is put
+/// back, or keeps the text if that is wanted.
 pub fn insert() -> Result<Verdict> {
     let clipboard = bolo_platform::desktop().clipboard_text();
     let desktop = OnlyTestWindow(bolo_platform::desktop());
     let window = TestWindow::open()?;
     let mut details = Vec::new();
-    for (name, method, text) in [
+    for (name, method, text, keep_copy) in [
         (
             "paste",
             InsertMethod::Paste,
             "Kal 3 baje milte hain.\nپاکستان ✓ naïve",
+            false,
         ),
-        ("type", InsertMethod::Type, "Typed: salam, C++ & #42 ✓"),
+        ("type", InsertMethod::Type, "Typed: salam, C++ & #42 ✓", false),
+        (
+            "paste and keep",
+            InsertMethod::Paste,
+            "Yeh clipboard par bhi hai. ",
+            true,
+        ),
+        ("type and keep", InsertMethod::Type, "Aur yeh bhi. ", true),
     ] {
         if !window.focus() {
             return Ok(Verdict::Skipped(
@@ -44,6 +52,7 @@ pub fn insert() -> Result<Verdict> {
                 keys: PasteKeys::CtrlV,
                 restore_clipboard: true,
                 restore_delay: Duration::from_millis(900),
+                keep_copy,
             },
         )?;
         let arrived = window.wait_for(text, Duration::from_secs(2));
@@ -53,14 +62,23 @@ pub fn insert() -> Result<Verdict> {
             window.text()
         );
         details.push(format!("{name} {} ms", started.elapsed().as_millis()));
+        std::thread::sleep(Duration::from_millis(1_300));
+        let now = bolo_platform::desktop().clipboard_text();
+        if keep_copy {
+            ensure!(
+                now.as_deref() == Some(text.trim_end()),
+                "{name}: the clipboard has {now:?}"
+            );
+        } else {
+            ensure!(now == clipboard, "{name}: the clipboard was not restored");
+        }
     }
-    std::thread::sleep(Duration::from_millis(1_300));
-    ensure!(
-        bolo_platform::desktop().clipboard_text() == clipboard,
-        "the clipboard was not restored"
-    );
+    // Leave no trace of the test.
+    if let Some(clipboard) = clipboard {
+        bolo_platform::desktop().copy(&clipboard)?;
+    }
     Ok(Verdict::Passed(format!(
-        "{}, clipboard restored",
+        "{}, clipboard restored or kept as wanted",
         details.join(", ")
     )))
 }

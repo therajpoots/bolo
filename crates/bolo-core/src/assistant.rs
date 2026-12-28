@@ -1,11 +1,13 @@
 //! The assistant: a spoken command becomes a few steps that Bolo takes on the
 //! computer, such as opening Notepad and writing tomorrow's agenda there.
 //!
-//! The language model only proposes the steps, as JSON that a schema holds it
-//! to. What they may contain is checked here, and what can happen at all is
+//! The usual commands are understood by rules, see [`crate::commands`]. For all
+//! others the language model only proposes the steps, as JSON that a schema holds
+//! it to. What they may contain is checked here, and what can happen at all is
 //! decided by Bolo, not by the model: it opens apps from the Start menu and web
-//! pages, and writes text into the app in front. It never runs commands, presses
-//! keys of the model's choosing, or deletes, sends or buys anything.
+//! pages, writes text into the app in front, and closes windows as their X does. It
+//! never runs commands, presses keys of the model's choosing, or deletes, sends or
+//! buys anything.
 
 use std::time::{Duration, Instant};
 
@@ -14,7 +16,7 @@ use serde_json::{json, Value};
 
 use crate::llm::{Lane, LlmClient};
 use crate::prompt::Message;
-use crate::{calendar, guard, numbers};
+use crate::{calendar, commands, guard, numbers};
 
 /// More than this would be a program, not a command.
 pub const MOST_STEPS: usize = 4;
@@ -27,7 +29,9 @@ const LONGEST_QUERY: usize = 200;
 const LONGEST_ADDRESS: usize = 500;
 /// So much of a text is shown before it is written.
 const PREVIEW: usize = 140;
-const NOT_POSSIBLE: &str = "Bolo cannot do that. It opens apps and web pages, searches the web and writes.";
+const NOT_POSSIBLE: &str =
+    "Bolo cannot do that. It opens and closes apps, opens web pages, searches the web and writes.";
+const NOT_UNDERSTOOD: &str = "Bolo did not understand that command. Say it in other words.";
 /// Where a search goes unless the settings say otherwise.
 pub const DEFAULT_SEARCH: &str = "https://www.google.com/search?q={query}";
 
@@ -43,17 +47,68 @@ pub enum Step {
     OpenWebsite { url: String },
     /// Look something up with the search engine of the settings.
     SearchWeb { query: String },
+    /// Show one of the user's own folders.
+    OpenFolder { folder: Folder },
+    /// Close the windows of an app, as their X does. It can still ask whether to
+    /// save, and then stays open.
+    CloseApp {
+        app: String,
+        /// Only this one, if it was meant by "this".
+        #[serde(skip)]
+        window: Option<isize>,
+    },
+}
+
+/// A folder that every user has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Folder {
+    Downloads,
+    Documents,
+    Desktop,
+    Pictures,
+    Music,
+    Videos,
+}
+
+impl Folder {
+    pub fn named(name: &str) -> Option<Self> {
+        Some(match name.strip_prefix("my ").unwrap_or(name) {
+            "downloads" | "download" => Self::Downloads,
+            "documents" | "document" => Self::Documents,
+            "desktop" => Self::Desktop,
+            "pictures" | "picture" => Self::Pictures,
+            "music" => Self::Music,
+            "videos" | "video" => Self::Videos,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Downloads => "Downloads",
+            Self::Documents => "Documents",
+            Self::Desktop => "Desktop",
+            Self::Pictures => "Pictures",
+            Self::Music => "Music",
+            Self::Videos => "Videos",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Plan {
     pub steps: Vec<Step>,
-    /// What to say if there are no steps.
+    /// If it was a question that Bolo can answer.
+    pub answer: Option<String>,
+    /// Why nothing is done.
     pub refusal: Option<String>,
     /// What to look at twice, in whole sentences: a number, a day or an app that
     /// nobody said, a number that is missing, or a guessed address. Small models
     /// get these wrong.
     pub doubts: Vec<String>,
+    /// The text is what the user said, word for word.
+    pub is_verbatim: bool,
 }
 
 const SYSTEM: &str = "\
@@ -64,13 +119,14 @@ These are the only actions:
 - {\"action\": \"write\", \"text\": \"<the complete text to type>\"}
 - {\"action\": \"open_website\", \"url\": \"<a web address starting with https://>\"}
 - {\"action\": \"search_web\", \"query\": \"<what to search for>\"}
+- {\"action\": \"close_app\", \"app\": \"<the app's name>\"}
 \"write\" types into the app opened last, or else the one in front. When the user wants something written, such as \
 an agenda, a letter, a list or a message, write all of it, ready to use, in English unless they ask for Roman Urdu \
 or Urdu. The user is the one who writes. Keep every name, number, day and time exactly as said and add none that \
 was not said, not even as a signature. Put nothing into the text but what should be typed: no notes or remarks.
-Use only the actions the command asks for, at most four, in order. Anything else, such as deleting, sending, \
-buying, closing apps, changing settings or running commands, is not possible: then give no steps and say why in \
-\"unsupported\".";
+Use only the actions the command asks for, at most four, in order. \"Band karo\" means close. Anything else, \
+such as deleting, sending, buying, playing, changing settings or running commands, is not possible: then give no \
+steps and say why in \"unsupported\".";
 
 /// Short on purpose: a small model copies long examples.
 const EXAMPLES: &[(&str, &str)] = &[
@@ -93,6 +149,10 @@ const EXAMPLES: &[(&str, &str)] = &[
     (
         "youtube kholo",
         r#"{"steps":[{"action":"open_website","url":"https://www.youtube.com"}],"unsupported":""}"#,
+    ),
+    (
+        "excel band karo aur calculator kholo",
+        r#"{"steps":[{"action":"close_app","app":"Excel"},{"action":"open_app","app":"Calculator"}],"unsupported":""}"#,
     ),
     (
         "downloads folder ki saari files delete kar do",
@@ -134,7 +194,10 @@ pub fn schema() -> Value {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "action": {"type": "string", "enum": ["open_app", "write", "open_website", "search_web"]},
+                        "action": {
+                            "type": "string",
+                            "enum": ["open_app", "write", "open_website", "search_web", "close_app"]
+                        },
                         "app": {"type": "string"},
                         "text": {"type": "string"},
                         "url": {"type": "string"},
@@ -160,10 +223,10 @@ pub fn plan(client: &LlmClient, spoken: &str, timeout: Duration) -> Result<Plan,
     }
     let speech = clearer(spoken);
     let begun = Instant::now();
-    let ask = |conversation: &[Message]| {
+    let ask = |conversation: &[Message], lane: Lane| {
         let left = timeout.saturating_sub(begun.elapsed());
         let reply = client
-            .complete_json(conversation, MAX_TOKENS, Lane::Dictation, left, &schema())
+            .complete_json(conversation, MAX_TOKENS, lane, left, &schema())
             .map_err(|problem| format!("The language model did not plan it: {problem}."))?;
         if reply.truncated {
             return Err("The plan was cut short. Ask for something shorter.".to_owned());
@@ -173,20 +236,91 @@ pub fn plan(client: &LlmClient, spoken: &str, timeout: Duration) -> Result<Plan,
         let slips = Slips::of(&plan, spoken, &speech);
         Ok((plan, slips, reply.text))
     };
+    let is_wrong =
+        |plan: &Plan| is_copied(plan, spoken) || is_opposite(plan, spoken) || closes_unasked(plan, spoken);
     let mut conversation = messages(&speech);
-    let (mut plan, mut slips, reply) = ask(&conversation)?;
+    let (mut plan, mut slips, mut reply) = ask(&conversation, Lane::Dictation)?;
+    if is_wrong(&plan) {
+        // Without the examples there is nothing to copy. The other lane keeps the
+        // usual prompt for the next command.
+        conversation = vec![
+            Message::new("system", SYSTEM),
+            Message::new("user", command(&speech)),
+        ];
+        (plan, slips, reply) = ask(&conversation, Lane::Background)?;
+        if is_wrong(&plan) {
+            return Ok(Plan {
+                refusal: Some(NOT_UNDERSTOOD.into()),
+                ..Plan::default()
+            });
+        }
+    }
     // Told what is wrong, a small model often puts it right.
     if let Some(complaint) = slips.complaint() {
         conversation.push(Message::new("assistant", reply));
         conversation.push(Message::new("user", complaint));
-        if let Ok((again, left, _)) = ask(&conversation) {
-            if is_same_work(&plan, &again) && left.count() < slips.count() {
+        if let Ok((again, left, _)) = ask(&conversation, Lane::Background) {
+            if is_same_work(&plan, &again) && left.count() < slips.count() && !is_wrong(&again) {
                 (plan, slips) = (again, left);
             }
         }
     }
+    blank_out(&mut plan, &mut slips);
     plan.doubts = slips.doubts();
     Ok(plan)
+}
+
+/// A day or a time that the model made up and does not leave out is for the user to
+/// fill in: "I request leave from the ___ to the ___."
+fn blank_out(plan: &mut Plan, slips: &mut Slips) {
+    slips.not_said.retain(|slip| {
+        let mut is_blank = false;
+        for step in &mut plan.steps {
+            let Step::Write { text } = step else {
+                continue;
+            };
+            if let Some(changed) = guard::with_blank(text, slip) {
+                *text = changed;
+                is_blank = true;
+            }
+        }
+        !is_blank
+    });
+}
+
+/// A small model that has no answer repeats an example: asked for the time, one
+/// wrote the agenda of a meeting.
+fn is_copied(plan: &Plan, spoken: &str) -> bool {
+    let Some(text) = text_of(&plan.steps) else {
+        return false;
+    };
+    EXAMPLES.iter().any(|(said, answer)| {
+        let example = read(answer).ok().and_then(|plan| text_of(&plan.steps));
+        let Some(example) = example else {
+            return false;
+        };
+        let (shared, all) = guard::shared_words(&text, &example, &[]);
+        let (known, asked) = guard::shared_words(spoken, said, VAGUE);
+        // The same may well be wanted, if the same was said.
+        all >= 3 && shared * 10 >= all * 8 && known * 3 < asked * 2
+    })
+}
+
+/// It opens what should be closed.
+fn is_opposite(plan: &Plan, spoken: &str) -> bool {
+    let opens = plan.steps.iter().any(|step| matches!(step, Step::OpenApp { .. }));
+    opens && !closes(plan) && commands::is_about_closing(spoken)
+}
+
+/// To minimize a window is not to close it.
+fn closes_unasked(plan: &Plan, spoken: &str) -> bool {
+    closes(plan) && !commands::mentions_closing(spoken)
+}
+
+fn closes(plan: &Plan) -> bool {
+    plan.steps
+        .iter()
+        .any(|step| matches!(step, Step::CloseApp { .. }))
 }
 
 /// The command with digits and English names for the days. As in the modes that
@@ -196,14 +330,13 @@ fn clearer(spoken: &str) -> String {
 }
 
 /// "notepad mein likho" means Notepad, also if the model only writes: it would go
-/// into whatever is in front.
+/// into whatever is in front. And "word mein" is not Notepad.
 fn open_named_editor(plan: &mut Plan, spoken: &str) {
     const AFTER: &[&str] = &[
         "mein", "main", "mai", "may", "me", "pe", "par", "kholo", "khol", "open",
     ];
     const BEFORE: &[&str] = &["in", "into", "open", "on", "using"];
-    let opens = |step: &Step| !matches!(step, Step::Write { .. });
-    if plan.steps.is_empty() || plan.steps.iter().any(opens) {
+    if text_of(&plan.steps).is_none() {
         return;
     }
     let said = normalized(spoken);
@@ -219,8 +352,21 @@ fn open_named_editor(plan: &mut Plan, spoken: &str) {
             })
         })
     });
-    if let (Some((app, _)), true) = (named, plan.steps.len() < MOST_STEPS) {
+    let Some((app, _)) = named else {
+        return;
+    };
+    let is_only_text = plan.steps.iter().all(|step| matches!(step, Step::Write { .. }));
+    if is_only_text && plan.steps.len() < MOST_STEPS {
         plan.steps.insert(0, Step::OpenApp { app: (*app).into() });
+        return;
+    }
+    for step in &mut plan.steps {
+        match step {
+            Step::OpenApp { app: other } if has_documents(other) && !is_named(spoken, other) => {
+                *other = (*app).into();
+            }
+            _ => {}
+        }
     }
 }
 
@@ -246,10 +392,15 @@ impl Slips {
     fn of(plan: &Plan, spoken: &str, speech: &str) -> Self {
         let said = format!("{spoken} {speech}");
         let mut slips = Self::default();
-        for step in &plan.steps {
+        for (index, step) in plan.steps.iter().enumerate() {
+            let writes_next = matches!(plan.steps.get(index + 1), Some(Step::Write { .. }));
             match step {
-                Step::OpenApp { app } if !is_named(&said, app) => slips.not_said.push(app.clone()),
-                Step::OpenWebsite { url } if !is_known_site(host(url)) => {
+                // A letter has to be written somewhere, if nobody says where.
+                Step::OpenApp { app } if writes_next && is_notepad(app) => {}
+                Step::OpenApp { app } | Step::CloseApp { app, .. } if !is_named(&said, app) => {
+                    slips.not_said.push(app.clone());
+                }
+                Step::OpenWebsite { url } if !is_known_site(host(url)) || !is_page_named(&said, url) => {
                     slips.unknown_sites.push(host(url).to_owned());
                 }
                 Step::Write { text } => slips.not_said.extend(guard::not_said(&said, text)),
@@ -380,6 +531,36 @@ fn is_known_site(host: &str) -> bool {
         .any(|known| host == *known || host.ends_with(&format!(".{known}")))
 }
 
+/// Whether the site was asked for, and the page there. Asked for the downloads
+/// folder, a small model opened a page of Microsoft.
+fn is_page_named(said: &str, url: &str) -> bool {
+    /// They say nothing about what the page is.
+    const PARTS: &[&str] = &[
+        "www", "com", "org", "net", "search", "query", "results", "wiki", "watch", "index", "html",
+    ];
+    let said = normalized(said);
+    let joined = said.replace(' ', "");
+    // "Chat gpt" is ChatGPT, and "insta" Instagram.
+    let is_said = |part: &str| {
+        joined.contains(part)
+            || said
+                .split(' ')
+                .any(|word| word.len() >= 4 && part.starts_with(word))
+    };
+    let says_something = |part: &&str| !part.is_empty() && !PARTS.contains(part);
+    let site = normalized(host(url));
+    let page = normalized(url.split_once(host(url)).map_or("", |(_, page)| page));
+    let is_browser = said.contains("browser") || said.contains("internet");
+    let is_site =
+        site.split(' ').filter(says_something).any(is_said) || (is_browser && site.ends_with("google com"));
+    is_site
+        && page
+            .split(' ')
+            .filter(says_something)
+            .filter(|part| part.len() > 3)
+            .all(is_said)
+}
+
 #[derive(Deserialize)]
 struct Proposal {
     #[serde(default)]
@@ -408,12 +589,14 @@ pub fn read(reply: &str) -> Result<Plan, String> {
     let text = guard::strip_wrapping(reply);
     let object = text
         .find('{')
-        .zip(text.rfind('}'))
-        .filter(|(start, end)| start < end)
-        .map(|(start, end)| &text[start..=end])
+        .map(|start| &text[start..])
         .ok_or("The language model did not answer with a plan.")?;
-    let proposal: Proposal =
-        serde_json::from_str(object).map_err(|_| "The language model answered with a broken plan.")?;
+    let whole = object.rfind('}').map(|end| &object[..=end]);
+    let proposal: Proposal = whole
+        .and_then(|whole| serde_json::from_str(whole).ok())
+        // It was stopped in the middle of a text that went on with empty lines.
+        .or_else(|| serde_json::from_str(&format!("{object}\"}}]}}")).ok())
+        .ok_or("The language model answered with a broken plan.")?;
     if proposal.steps.len() > MOST_STEPS {
         return Err(format!("The plan has more than {MOST_STEPS} steps."));
     }
@@ -434,7 +617,7 @@ pub fn read(reply: &str) -> Result<Plan, String> {
     Ok(Plan {
         steps,
         refusal,
-        doubts: Vec::new(),
+        ..Plan::default()
     })
 }
 
@@ -486,26 +669,36 @@ fn step(proposed: Proposed) -> Result<Step, String> {
             }
             Ok(Step::SearchWeb { query })
         }
+        "close_app" => {
+            let app = one_line(&proposed.app);
+            if app.is_empty() || app.chars().count() > LONGEST_NAME {
+                return Err("The plan closes an app without saying which.".into());
+            }
+            Ok(Step::CloseApp { app, window: None })
+        }
         other => Err(format!("Bolo cannot do \"{other}\".")),
     }
 }
 
-/// Models sign letters with "[Your Name]" or "Your Employee", which nobody wants to
-/// delete each time.
+/// Models sign letters with "[Your Name]" or "Your Employee" and add "Date: [Today's
+/// Date]", which nobody wants to delete each time.
 fn without_placeholder(text: &str) -> &str {
-    let text = text.trim();
-    let Some((rest, last)) = text.rsplit_once('\n') else {
-        return text;
-    };
-    let (rest, last) = (rest.trim_end(), last.trim().to_lowercase());
-    let is_blank = last.starts_with('[') && last.ends_with(']') && last.contains("name");
-    // Below "Regards,".
-    let is_role = rest.ends_with(',') && last.starts_with("your ") && last.split(' ').count() <= 3;
-    if is_blank || is_role {
-        rest
-    } else {
-        text
+    let mut text = text.trim();
+    while let Some((rest, last)) = text.rsplit_once('\n') {
+        let (rest, last) = (rest.trim_end(), last.trim().to_lowercase());
+        let value = last
+            .split_once(':')
+            .map_or(last.as_str(), |(_, value)| value.trim());
+        let is_blank = value.starts_with('[') && value.ends_with(']');
+        // Below "Regards,".
+        let is_role = rest.ends_with(',')
+            && (last == "you" || last.starts_with("your ") && last.split(' ').count() <= 3);
+        if !is_blank && !is_role {
+            break;
+        }
+        text = rest;
     }
+    text
 }
 
 fn one_line(text: &str) -> String {
@@ -583,6 +776,8 @@ pub fn describe(plan: &Plan) -> String {
             }
             Step::OpenWebsite { url } => format!("open {}", host(url)),
             Step::SearchWeb { query } => format!("search the web for \u{201c}{query}\u{201d}"),
+            Step::OpenFolder { folder } => format!("open the {} folder", folder.name()),
+            Step::CloseApp { app, .. } => format!("close {app}"),
         })
         .collect();
     if parts.is_empty() {
@@ -624,14 +819,14 @@ pub fn question(plan: &Plan) -> String {
 }
 
 /// Whether Bolo shows the plan and waits for the user before it starts. Opening
-/// an app or a page is easily undone; text that the model wrote is read first,
-/// unless the user lets drafts in Notepad go ahead. What nobody said is always
-/// shown first.
+/// an app or a page is easily undone, and so are the user's own words; text that
+/// the model wrote is read first, unless the user lets drafts in Notepad go ahead.
+/// What nobody said is always shown first, and so is what is going to be closed.
 pub fn asks_first(plan: &Plan, quick_drafts: bool) -> bool {
-    if !plan.doubts.is_empty() {
+    if closes(plan) || !plan.doubts.is_empty() {
         return true;
     }
-    let writes = plan.steps.iter().any(|step| matches!(step, Step::Write { .. }));
+    let writes = !plan.is_verbatim && plan.steps.iter().any(|step| matches!(step, Step::Write { .. }));
     let is_draft = matches!(
         plan.steps.as_slice(),
         [Step::OpenApp { app }, Step::Write { .. }] if is_notepad(app)
@@ -643,6 +838,7 @@ pub fn asks_first(plan: &Plan, quick_drafts: bool) -> bool {
 /// would be Notepad.
 fn normalized(name: &str) -> String {
     name.to_lowercase()
+        .replace(['\'', '\u{2019}'], "")
         .split(|character: char| !character.is_alphanumeric() && character != '+')
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
@@ -694,6 +890,7 @@ pub fn best_match<'a>(wanted: &str, names: impl IntoIterator<Item = &'a str>) ->
         return None;
     }
     let wanted_words: Vec<&str> = wanted.split(' ').collect();
+    let joined = wanted.replace(' ', "");
     let mut best: Option<(u32, usize, usize)> = None;
     for (index, name) in names.into_iter().enumerate() {
         let candidate = normalized(name);
@@ -703,12 +900,17 @@ pub fn best_match<'a>(wanted: &str, names: impl IntoIterator<Item = &'a str>) ->
         let words: Vec<&str> = candidate.split(' ').collect();
         let score = if candidate == wanted {
             100
+        } else if candidate.replace(' ', "") == joined {
+            // "Whats App", "Power Point".
+            95
         } else if candidate.starts_with(&format!("{wanted} ")) {
             80
         } else if wanted_words.iter().all(|word| words.contains(word)) {
             70
         } else if words.len() > 1 && words.iter().all(|word| wanted_words.contains(word)) {
             55
+        } else if is_misheard(&joined, &words, wanted_words.len()) {
+            40
         } else {
             continue;
         };
@@ -719,6 +921,20 @@ pub fn best_match<'a>(wanted: &str, names: impl IntoIterator<Item = &'a str>) ->
         }
     }
     best.map(|(_, _, index)| index)
+}
+
+/// "Blendar" is Blender: one letter is different, or two in a long name. `count` is
+/// how many words were said, so that a version after the name does not matter.
+fn is_misheard(said: &str, words: &[&str], count: usize) -> bool {
+    let name = words[..count.min(words.len())].concat();
+    let length = said.chars().count();
+    let allowed = match length {
+        0..5 => 0,
+        5..9 => 1,
+        _ => 2,
+    };
+    // The first letter is seldom misheard, and tells most names apart.
+    allowed > 0 && said.chars().next() == name.chars().next() && guard::edit_distance(said, &name) <= allowed
 }
 
 /// Words in the names of apps that say nothing about which one it is.
@@ -750,6 +966,78 @@ pub fn is_window_of(app: &str, executable: &str, title: &str) -> bool {
     app.split(' ')
         .filter(|word| word.len() > 2 && !VAGUE.contains(word))
         .any(|word| program.contains(word) || title_words.contains(&word))
+}
+
+/// Stricter, for closing: a document called "notepad.txt" in another editor does not
+/// make its window one of Notepad.
+pub fn is_own_window(app: &str, executable: &str, title: &str) -> bool {
+    let program = program_name(executable);
+    let app = alias(app);
+    match app.as_str() {
+        "file explorer" => return program == "explorer",
+        "notepad" => return program == "notepad",
+        _ => {}
+    }
+    // "Untitled - Paint", "New Tab - Google Chrome", "Settings".
+    let last = normalized(title.rsplit(" - ").next().unwrap_or_default());
+    let is_titled = last == app || last.starts_with(&format!("{app} "));
+    let is_program = app
+        .split(' ')
+        .filter(|word| !VAGUE.contains(word) && !word.chars().all(|letter| letter.is_ascii_digit()))
+        .any(|word| match word.len() {
+            0..3 => false,
+            3 => program == word,
+            _ => program.contains(word),
+        });
+    is_titled || is_program
+}
+
+/// The name of the app that a window belongs to, for the user.
+pub fn app_of(executable: &str, title: &str) -> String {
+    let last = title.rsplit(" - ").next().unwrap_or_default().trim();
+    if (1..=40).contains(&last.chars().count()) {
+        last.to_owned()
+    } else {
+        capitalized(&program_name(executable))
+    }
+}
+
+/// What a window shows, without the name of its app and the sign for changes.
+pub fn document_of(title: &str) -> String {
+    let document = title.rsplit_once(" - ").map_or(title, |(document, _)| document);
+    // Blender adds the whole path.
+    let document = document.split_once(" [").map_or(document, |(name, _)| name);
+    let is_sign = |letter: char| matches!(letter, '*' | '\u{25cf}' | '\u{2022}') || letter.is_whitespace();
+    document.trim_matches(is_sign).to_owned()
+}
+
+/// Whether the title says that something is not saved. Not every program does.
+pub fn has_unsaved_changes(title: &str) -> bool {
+    let title = title.trim();
+    let document = title
+        .rsplit_once(" - ")
+        .map_or(title, |(document, _)| document)
+        .trim();
+    let lower = title.to_lowercase();
+    title.starts_with(['*', '\u{25cf}', '\u{2022}'])
+        || document.ends_with('*')
+        || ["(unsaved", "[modified", "(modified", "[unsaved"]
+            .iter()
+            .any(|sign| lower.contains(sign))
+}
+
+/// The desktop and the taskbar are windows of a program as well.
+pub fn is_part_of_windows(executable: &str, title: &str) -> bool {
+    let program = program_name(executable);
+    (program == "explorer" && ["Program Manager", ""].contains(&title.trim()))
+        || [
+            "searchhost",
+            "startmenuexperiencehost",
+            "shellexperiencehost",
+            "textinputhost",
+            "lockapp",
+        ]
+        .contains(&program.as_str())
 }
 
 fn program_name(executable: &str) -> String {
@@ -1007,10 +1295,15 @@ mod tests {
         let leave = "word mein leave application likho 12 december se 15 december tak";
         let elsewhere = with(
             leave,
-            vec![open("Notepad"), write("Leave from 12 to 15 December.")],
+            vec![open("WhatsApp"), write("Leave from 12 to 15 December.")],
         );
-        assert_eq!(elsewhere.doubts, ["You did not say Notepad."]);
+        assert_eq!(elsewhere.doubts, ["You did not say WhatsApp."]);
         assert!(asks_first(&elsewhere, true), "quick drafts do not hide a doubt");
+        let somewhere = with(
+            "ali ko email likho ke main late hoon",
+            vec![open("Notepad"), write("Hi Ali, I am late.")],
+        );
+        assert!(somewhere.doubts.is_empty(), "it has to be written somewhere");
         let month = with(leave, vec![open("Word"), write("Leave from 12 to 15 November.")]);
         assert_eq!(month.doubts, ["You did not say November."]);
         let cost = with(
@@ -1088,6 +1381,10 @@ mod tests {
         assert_eq!(find("whatsapp"), Some("WhatsApp"));
         assert_eq!(find("powershell"), None, "never a command line");
         assert_eq!(find("photoshop"), None);
+        assert_eq!(find("whats app"), Some("WhatsApp"));
+        assert_eq!(find("calculater"), Some("Calculator"), "misheard");
+        assert_eq!(find("ward"), None, "too short to guess");
+        assert_eq!(find("translator"), None, "another word");
         assert_eq!(find("notepad plus plus"), Some("Notepad++"));
     }
 
@@ -1164,6 +1461,77 @@ mod tests {
     }
 
     #[test]
+    fn only_windows_of_the_app_itself_are_closed() {
+        for (app, program, title) in [
+            ("Google Chrome", "chrome.exe", "Notepad help - Google Chrome"),
+            ("Notepad", "Notepad.exe", "*Dear Sir - Notepad"),
+            (
+                "Visual Studio Code",
+                "Code.exe",
+                "notepad.txt - bolo - Visual Studio Code",
+            ),
+            ("Settings", "ApplicationFrameHost.exe", "Settings"),
+            (
+                "Blender 5.3",
+                "blender.exe",
+                "* The Small Gate [D:\\a.blend] - Blender 5.3.1",
+            ),
+            (
+                "Microsoft Edge",
+                "msedge.exe",
+                "New tab - Personal - Microsoft Edge",
+            ),
+            ("PowerPoint", "POWERPNT.EXE", "Presentation1 - PowerPoint"),
+            ("WhatsApp", "WhatsApp.Root.exe", "WhatsApp"),
+        ] {
+            assert!(is_own_window(app, program, title), "{app}");
+        }
+        for (app, program, title) in [
+            ("Notepad", "Code.exe", "notepad.txt - bolo - Visual Studio Code"),
+            ("Notepad", "notepad++.exe", "new 1 - Notepad++"),
+            ("Google Chrome", "Code.exe", "chrome.md - Visual Studio Code"),
+            ("Word", "chrome.exe", "Word games - Google Chrome"),
+            (
+                "Blender 5.3",
+                "chrome.exe",
+                "Blender 5.3 release notes - Google Chrome",
+            ),
+            ("Paint", "explorer.exe", "Paint jobs - File Explorer"),
+        ] {
+            assert!(!is_own_window(app, program, title), "{app}: {title}");
+        }
+        assert!(is_part_of_windows("explorer.exe", "Program Manager"));
+        assert!(!is_part_of_windows("explorer.exe", "Downloads"));
+    }
+
+    #[test]
+    fn unsaved_work_is_seen_in_the_title() {
+        let blender =
+            "* The Small Gate - Feature [D:\\movie\\The Small Gate - Feature.blend] - Blender 5.3.1";
+        for title in [
+            blender,
+            "*Dear Sir - Notepad",
+            "\u{25cf} main.rs - bolo - Visual Studio Code",
+            "(Unsaved) - Blender 5.3.1",
+            "drawing.svg* - Inkscape",
+        ] {
+            assert!(has_unsaved_changes(title), "{title}");
+        }
+        for title in [
+            "Dear Sir - Notepad",
+            "New Tab - Google Chrome",
+            "5 * 3 - Google Search - Edge",
+        ] {
+            assert!(!has_unsaved_changes(title), "{title}");
+        }
+        assert_eq!(document_of(blender), "The Small Gate - Feature");
+        assert_eq!(document_of("*Dear Sir - Notepad"), "Dear Sir");
+        assert_eq!(app_of("blender.exe", blender), "Blender 5.3.1");
+        assert_eq!(app_of("WhatsApp.Root.exe", "WhatsApp"), "WhatsApp");
+        assert_eq!(app_of("viewer.exe", &"long ".repeat(20)), "Viewer");
+    }
+
+    #[test]
     fn a_new_document_is_known_by_its_title() {
         for title in [
             "Untitled - Notepad",
@@ -1218,13 +1586,141 @@ mod tests {
             ask(vec![wrong.clone(), right.clone()]),
             ("1. Meeting".into(), vec![])
         );
-        // It insists, so the user is asked.
+        // It insists, so the user fills it in, …
+        assert_eq!(ask(vec![wrong.clone()]), ("1. Meeting at ___ AM".into(), vec![]));
+        // … or is asked, if that is no day or time.
         assert_eq!(
-            ask(vec![wrong.clone()]),
-            ("1. Meeting at 10 AM".into(), vec!["You did not say 10.".into()])
+            ask(vec![answer("1. Pay 1500")]),
+            ("1. Pay 1500".into(), vec!["You did not say 1500.".into()])
         );
         // The first answer was fine, and nobody asks twice.
         assert_eq!(ask(vec![right, wrong]), ("1. Meeting".into(), vec![]));
+    }
+
+    /// What version 0.5.0 planned with the model that most people have.
+    #[test]
+    fn copies_of_the_examples_and_opposites_are_noticed() {
+        let open = |app: &str| Step::OpenApp { app: app.into() };
+        let write = |text: &str| Step::Write { text: text.into() };
+        let plan = |steps: Vec<Step>| Plan {
+            steps,
+            ..Plan::default()
+        };
+        let agenda =
+            "Agenda for tomorrow's team meeting\n\n1. Updates from each person\n2. Open problems\n3. \
+                      Next steps and owners";
+        let copied = plan(vec![open("Notepad"), write(agenda)]);
+        assert!(is_copied(&copied, "close chrome"));
+        assert!(is_copied(&copied, "what time is it"));
+        assert!(!is_copied(
+            &copied,
+            "notepad kholo aur kal ki team meeting ka agenda likho"
+        ));
+        let own = plan(vec![open("Notepad"), write("Milk, eggs and bread")]);
+        assert!(!is_copied(&own, "open notepad and write milk eggs and bread"));
+
+        let minimized = plan(vec![Step::CloseApp {
+            app: "Notepad".into(),
+            window: None,
+        }]);
+        assert!(closes_unasked(&minimized, "minimize this window"));
+        assert!(!closes_unasked(&minimized, "ab notepad ko band bhi kar do"));
+
+        assert!(is_opposite(&plan(vec![open("Chrome")]), "chrome band karo"));
+        assert!(!is_opposite(&plan(vec![open("Chrome")]), "chrome kholo"));
+        let close = Step::CloseApp {
+            app: "Excel".into(),
+            window: None,
+        };
+        let both = vec![close, open("Calculator")];
+        assert!(!is_opposite(&plan(both), "excel band karo aur calculator kholo"));
+    }
+
+    #[test]
+    fn a_day_that_nobody_said_is_left_blank() {
+        let said = "word mein chutti ki darkhwast likho";
+        let mut plan = Plan {
+            steps: vec![
+                Step::OpenApp { app: "Word".into() },
+                Step::Write {
+                    text: "Dear Sir,\n\nI request leave from the 5th to the 7th.".into(),
+                },
+            ],
+            ..Plan::default()
+        };
+        let mut slips = Slips::of(&plan, said, said);
+        blank_out(&mut plan, &mut slips);
+        assert_eq!(
+            text_of(&plan.steps).as_deref(),
+            Some("Dear Sir,\n\nI request leave from the ___ to the ___.")
+        );
+        assert!(slips.doubts().is_empty(), "the blanks speak for themselves");
+        // A telephone number may only be written in another way.
+        let said = "write my number 0300 1234567";
+        let mut plan = Plan {
+            steps: vec![Step::Write {
+                text: "03001234567".into(),
+            }],
+            ..Plan::default()
+        };
+        let mut slips = Slips::of(&plan, said, said);
+        blank_out(&mut plan, &mut slips);
+        assert_eq!(text_of(&plan.steps).as_deref(), Some("03001234567"));
+        assert!(!slips.doubts().is_empty());
+    }
+
+    #[test]
+    fn a_page_that_nobody_named_is_asked_about() {
+        for (said, url, is_fine) in [
+            ("open the browser", "https://www.google.com", true),
+            ("insta kholo", "https://www.instagram.com", true),
+            ("open chat gpt", "https://chatgpt.com", true),
+            (
+                "open the wikipedia page of lahore",
+                "https://en.wikipedia.org/wiki/Lahore",
+                true,
+            ),
+            (
+                "open the downloads folder",
+                "https://www.microsoft.com/en-us/windows/download",
+                false,
+            ),
+            ("open facebook", "https://www.facebook.com/zuck", false),
+        ] {
+            let plan = Plan {
+                steps: vec![Step::OpenWebsite { url: url.into() }],
+                ..Plan::default()
+            };
+            let doubts = Slips::of(&plan, said, said).doubts();
+            assert_eq!(doubts.is_empty(), is_fine, "{said}: {doubts:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_that_was_cut_off_is_still_a_plan() {
+        let cut = r#"{"steps":[{"action":"open_app","app":"Notepad"},{"action":"write","text":"Main der se aaunga."#;
+        let plan = read(cut).unwrap();
+        assert_eq!(text_of(&plan.steps).as_deref(), Some("Main der se aaunga."));
+        assert!(read("I cannot do that.").is_err());
+    }
+
+    #[test]
+    fn what_the_user_said_is_written_without_a_question() {
+        let mut plan = Plan {
+            steps: vec![Step::Write { text: "Hello".into() }],
+            ..Plan::default()
+        };
+        assert!(asks_first(&plan, true));
+        plan.is_verbatim = true;
+        assert!(!asks_first(&plan, false));
+    }
+
+    #[test]
+    fn closing_is_always_asked_about() {
+        let plan = read(r#"{"steps":[{"action":"close_app","app":"Google Chrome"}]}"#).unwrap();
+        assert_eq!(describe(&plan), "Close Google Chrome.");
+        assert!(asks_first(&plan, true));
+        assert!(read(r#"{"steps":[{"action":"close_app"}]}"#).is_err());
     }
 
     #[test]
@@ -1255,12 +1751,27 @@ mod tests {
         ] {
             assert_eq!(after(said, vec![write()]), expected);
         }
-        let chosen = vec![Step::OpenApp { app: "Excel".into() }, write()];
-        assert_eq!(
-            after("notepad mein likho", chosen),
-            "Open Excel, then write “Doctor”.",
-            "a wrong app is a doubt, not a third step"
-        );
+        let chosen = |app: &str| vec![Step::OpenApp { app: app.into() }, write()];
+        for (said, app, expected) in [
+            (
+                "word mein darkhwast likho",
+                "Notepad",
+                "Open Word, then write “Doctor”.",
+            ),
+            (
+                "notepad mein likho",
+                "Notepad",
+                "Open Notepad, then write “Doctor”.",
+            ),
+            // Not an editor, so it is a doubt.
+            (
+                "notepad mein likho",
+                "WhatsApp",
+                "Open WhatsApp, then write “Doctor”.",
+            ),
+        ] {
+            assert_eq!(after(said, chosen(app)), expected);
+        }
         assert_eq!(after("notepad mein likho", vec![]), "");
     }
 
@@ -1274,6 +1785,14 @@ mod tests {
             ("Thank you.\nYour turn now.", "Thank you.\nYour turn now."),
             ("Form\n\nAddress\nName", "Form\n\nAddress\nName"),
             ("[Your Name]", "[Your Name]"),
+            (
+                "Doctor at 6.\n\nName: [Your Name]\nDate: [Today's Date]",
+                "Doctor at 6.",
+            ),
+            (
+                "Main nahi aa sakta.\n\nRegards,\nYou",
+                "Main nahi aa sakta.\n\nRegards,",
+            ),
         ] {
             assert_eq!(without_placeholder(written), expected);
         }

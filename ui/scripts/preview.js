@@ -65,7 +65,7 @@ const config = {
     unload_after_minutes: 20,
   },
   network: { allow_lan: false },
-  output: { method: "paste", restore_clipboard: true, restore_delay_ms: 350, trailing_space: true, apps: [] },
+  output: { method: "paste", keep_copy: true, restore_clipboard: true, restore_delay_ms: 350, trailing_space: true, apps: [] },
   history: { enabled: true, keep_days: 0, keep_audio: false },
   meetings: { capture_system_audio: true, detect_speakers: true, summarize: true, my_name: "", notes_prompt: "", keep_audio: true },
   interface: {
@@ -624,7 +624,10 @@ const commands = {
   async plan_assistant({ text }) {
     await pause(900);
     if (/delete|hatao|send|bhejo/i.test(text)) {
-      return { summary: "", steps: [], refusal: "Bolo does not delete or send anything.", asks: false, doubts: [] };
+      return { summary: "", steps: [], answer: null, refusal: "Bolo does not delete or send anything.", asks: false, doubts: [] };
+    }
+    if (/\btime\b|baje/i.test(text)) {
+      return { summary: "", steps: [], answer: "It is 3:07 PM.", refusal: null, asks: false, doubts: [] };
     }
     const agenda = "Agenda for tomorrow's meeting\n\n1. Updates from each person\n2. Open problems\n3. Next steps and owners";
     return {
@@ -633,6 +636,7 @@ const commands = {
         { action: "open_app", app: "Notepad" },
         { action: "write", text: agenda },
       ],
+      answer: null,
       refusal: null,
       asks: !config.assistant.quick_drafts,
       doubts: [],

@@ -10,6 +10,8 @@ repository.workspace = true
 
 [dependencies]
 bolo-engine.workspace = true
+# The time of day, for the assistant.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 flate2 = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 schemars = "1"

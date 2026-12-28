@@ -7,6 +7,7 @@ mod graphics;
 mod hotkeys;
 mod input;
 mod jobs;
+mod keys;
 mod microphone;
 mod network;
 pub mod overlay;
@@ -34,6 +35,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
+use bolo_core::assistant::Folder;
 use bolo_core::config::InsertMethod;
 
 use crate::{
@@ -66,7 +68,13 @@ impl Desktop for WindowsDesktop {
         }
         input::release_modifiers();
         match options.method {
-            InsertMethod::Type => input::type_text(text),
+            InsertMethod::Type => {
+                input::type_text(text)?;
+                if options.keep_copy {
+                    self.copy(text.trim_end())?;
+                }
+                Ok(())
+            }
             _ => clipboard::paste(text, options),
         }
     }
@@ -93,6 +101,23 @@ impl Desktop for WindowsDesktop {
 
     fn bring_forward(&self, window: &AppInfo) {
         front::bring(window.window);
+    }
+
+    fn close(&self, window: &AppInfo) -> Result<()> {
+        let failed = |reason: &str| {
+            Err(PlatformError::Other(format!(
+                "Bolo cannot close {}{reason}.",
+                window.executable
+            )))
+        };
+        if window.elevated {
+            return failed(", because it runs as administrator");
+        }
+        if front::close(window.window) {
+            Ok(())
+        } else {
+            failed("")
+        }
     }
 
     fn press(&self, shortcut: &Shortcut) -> Result<()> {
@@ -294,6 +319,18 @@ impl Desktop for WindowsDesktop {
         let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
         let explorer = Path::new(&windows).join("explorer.exe");
         let _ = jobs::start_outside(&explorer, &[address.to_owned()]);
+    }
+
+    fn open_folder(&self, folder: Folder) {
+        // The names of the shell, because these folders can be anywhere.
+        self.open_page(match folder {
+            Folder::Downloads => "shell:Downloads",
+            Folder::Documents => "shell:Personal",
+            Folder::Desktop => "shell:Desktop",
+            Folder::Pictures => "shell:My Pictures",
+            Folder::Music => "shell:My Music",
+            Folder::Videos => "shell:My Video",
+        });
     }
 
     fn connections(&self) -> Option<Vec<Connection>> {

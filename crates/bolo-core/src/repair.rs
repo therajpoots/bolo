@@ -6,7 +6,7 @@
 //! word by word. Punctuation, capitals, spelling, joined words, correct digits
 //! and dropped fillers and repeats are accepted. Every other word is put back.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::numbers;
@@ -59,9 +59,286 @@ const DOUBLED: &[&str] = &[
 
 /// Words that begin with a capital only at the start of a sentence.
 const ORDINARY: &[&str] = &[
-    "a", "aaj", "aap", "abhi", "agar", "aur", "but", "ham", "hum", "i", "is", "it", "ka", "kal", "ki", "ko",
-    "kya", "lekin", "magar", "mera", "mere", "meri", "mujhe", "ne", "phir", "please", "se", "she", "so",
-    "the", "they", "this", "tum", "un", "us", "we", "ya", "you",
+    "a",
+    "about",
+    "actually",
+    "add",
+    "after",
+    "all",
+    "also",
+    "always",
+    "an",
+    "and",
+    "any",
+    "are",
+    "as",
+    "ask",
+    "at",
+    "because",
+    "before",
+    "both",
+    "bring",
+    "but",
+    "by",
+    "call",
+    "can",
+    "change",
+    "check",
+    "close",
+    "come",
+    "could",
+    "create",
+    "delete",
+    "did",
+    "do",
+    "does",
+    "dont",
+    "each",
+    "even",
+    "every",
+    "everything",
+    "find",
+    "first",
+    "fix",
+    "for",
+    "from",
+    "get",
+    "give",
+    "go",
+    "had",
+    "has",
+    "have",
+    "he",
+    "help",
+    "her",
+    "here",
+    "his",
+    "how",
+    "i",
+    "if",
+    "in",
+    "instead",
+    "into",
+    "is",
+    "it",
+    "its",
+    "just",
+    "keep",
+    "last",
+    "let",
+    "lets",
+    "like",
+    "look",
+    "make",
+    "maybe",
+    "more",
+    "most",
+    "move",
+    "my",
+    "need",
+    "never",
+    "no",
+    "not",
+    "nothing",
+    "now",
+    "of",
+    "on",
+    "once",
+    "one",
+    "only",
+    "open",
+    "or",
+    "other",
+    "our",
+    "over",
+    "please",
+    "put",
+    "read",
+    "really",
+    "remove",
+    "run",
+    "see",
+    "send",
+    "she",
+    "should",
+    "show",
+    "since",
+    "so",
+    "some",
+    "something",
+    "start",
+    "still",
+    "stop",
+    "take",
+    "tell",
+    "than",
+    "that",
+    "thats",
+    "the",
+    "their",
+    "them",
+    "then",
+    "there",
+    "theres",
+    "these",
+    "they",
+    "this",
+    "those",
+    "to",
+    "too",
+    "try",
+    "turn",
+    "two",
+    "until",
+    "up",
+    "update",
+    "us",
+    "use",
+    "very",
+    "wait",
+    "want",
+    "was",
+    "we",
+    "well",
+    "were",
+    "what",
+    "whatever",
+    "when",
+    "where",
+    "whether",
+    "which",
+    "while",
+    "who",
+    "why",
+    "with",
+    "without",
+    "work",
+    "would",
+    "write",
+    "yes",
+    "yet",
+    "you",
+    "your",
+    "aaj",
+    "aap",
+    "ab",
+    "abhi",
+    "acha",
+    "agar",
+    "aik",
+    "aisa",
+    "aise",
+    "apna",
+    "apne",
+    "apni",
+    "aur",
+    "baad",
+    "baqi",
+    "bas",
+    "batao",
+    "bhejo",
+    "bhi",
+    "bohat",
+    "chalo",
+    "dekho",
+    "dono",
+    "ek",
+    "hai",
+    "hain",
+    "ham",
+    "hamara",
+    "hamare",
+    "hamari",
+    "har",
+    "ho",
+    "hum",
+    "humne",
+    "iska",
+    "iske",
+    "iski",
+    "isko",
+    "isne",
+    "itna",
+    "jab",
+    "jahan",
+    "jaise",
+    "jaldi",
+    "jis",
+    "jo",
+    "ka",
+    "kab",
+    "kahan",
+    "kaise",
+    "kal",
+    "kar",
+    "karo",
+    "kaun",
+    "ke",
+    "khud",
+    "ki",
+    "kis",
+    "kitna",
+    "kitne",
+    "ko",
+    "koi",
+    "kuch",
+    "kya",
+    "kyun",
+    "kyunke",
+    "lekin",
+    "magar",
+    "main",
+    "maine",
+    "mat",
+    "mein",
+    "mera",
+    "mere",
+    "meri",
+    "mujhe",
+    "na",
+    "nahi",
+    "ne",
+    "par",
+    "pehle",
+    "phir",
+    "sab",
+    "saath",
+    "se",
+    "shayad",
+    "sirf",
+    "thora",
+    "tum",
+    "tumhara",
+    "tumhare",
+    "tumhari",
+    "tumne",
+    "un",
+    "unka",
+    "unki",
+    "unko",
+    "uska",
+    "uske",
+    "uski",
+    "usko",
+    "usne",
+    "wahan",
+    "waise",
+    "warna",
+    "wo",
+    "woh",
+    "ya",
+    "yahan",
+    "yaar",
+    "ye",
+    "yeh",
+];
+
+/// Words that lead on to what follows. Where a sentence was cut in two, they begin
+/// the second one: "right now. And can you", never "right now and. Can you".
+const JOINING: &[&str] = &[
+    "also", "and", "because", "but", "if", "like", "or", "since", "so", "that", "then", "when", "where",
+    "which", "while", "agar", "aur", "jab", "jahan", "jaise", "jo", "ke", "kyunke", "lekin", "magar", "phir",
+    "taake", "warna", "ya",
 ];
 
 /// Words that may turn into a sign.
@@ -427,6 +704,11 @@ fn offer_numbers(spoken: &Text, written: &Text, i: usize, j: usize, offer: &mut 
 
 fn rebuild(spoken: &Text, written: &Text, path: &[Step]) -> String {
     let mut result = String::with_capacity(written.raw.len() + 16);
+    // A word that also stands there in small letters is no name.
+    let small: HashSet<&str> = (0..written.words.len())
+        .map(|index| written.raw_word(index))
+        .filter(|word| !is_capital(word))
+        .collect();
     let (mut i, mut j) = (0, 0);
     // Stands in for the gap before the next written word.
     let mut gap: Option<&str> = None;
@@ -451,7 +733,7 @@ fn rebuild(spoken: &Text, written: &Text, path: &[Step]) -> String {
         match *step {
             Step::Accept { written: count, .. } => {
                 result.push_str(before);
-                case.push(&mut result, written.span(j, count));
+                case.push(&mut result, written.span(j, count), &small);
                 (gap, case) = (None, Case::AsWritten);
             }
             Step::Replace => {
@@ -459,21 +741,25 @@ fn rebuild(spoken: &Text, written: &Text, path: &[Step]) -> String {
                 if is_capital(written.raw_word(j)) {
                     case = Case::Capital;
                 }
-                case.push(&mut result, spoken.raw_word(i));
+                case.push(&mut result, spoken.raw_word(i), &small);
                 (gap, case) = (None, Case::AsWritten);
             }
             Step::LeaveOut { .. } => {}
             Step::Restore => {
                 let is_break = before.contains('\n');
-                if !is_break && !result.is_empty() && (j == written.words.len() || ends_sentence(before)) {
+                let is_last = j == written.words.len();
+                let leads_on = JOINING.contains(&spoken.words[i].text.as_str());
+                if !is_break && !result.is_empty() && (is_last || (ends_sentence(before) && !leads_on)) {
                     // It belongs to what came before.
                     result.push(' ');
                     result.push_str(spoken.raw_word(i));
                 } else {
-                    let begins = result.is_empty() && is_capital(written.raw_word(j));
+                    let begins = !is_last
+                        && (result.is_empty() || (ends_sentence(before) && leads_on))
+                        && is_capital(written.raw_word(j));
                     result.push_str(before);
                     if begins {
-                        Case::Capital.push(&mut result, spoken.raw_word(i));
+                        Case::Capital.push(&mut result, spoken.raw_word(i), &small);
                         case = Case::NoLongerFirst;
                     } else {
                         result.push_str(spoken.raw_word(i));
@@ -512,7 +798,8 @@ enum Case {
 }
 
 impl Case {
-    fn push(self, result: &mut String, word: &str) {
+    /// `small` are the words that are written without a capital elsewhere.
+    fn push(self, result: &mut String, word: &str, small: &HashSet<&str>) {
         let mut characters = word.chars();
         let first = characters.next();
         match (self, first) {
@@ -520,15 +807,23 @@ impl Case {
                 result.extend(first.to_uppercase());
                 result.push_str(characters.as_str());
             }
-            (Self::NoLongerFirst, Some(first))
-                if ORDINARY.contains(&word.to_lowercase().as_str()) && word != "I" =>
-            {
+            (Self::NoLongerFirst, Some(first)) if is_ordinary(word, small) => {
                 result.extend(first.to_lowercase());
                 result.push_str(characters.as_str());
             }
             _ => result.push_str(word),
         }
     }
+}
+
+/// Whether its capital only comes from the beginning of the sentence. "WiFi" and
+/// "I'm" keep theirs, and so does every name.
+fn is_ordinary(word: &str, small: &HashSet<&str>) -> bool {
+    let lower = word.to_lowercase();
+    let is_i = lower == "i" || lower.starts_with("i'") || lower.starts_with("i\u{2019}");
+    let has_more_capitals = word.chars().skip(1).any(char::is_uppercase);
+    let plain = lower.replace(['\'', '\u{2019}'], "");
+    !is_i && !has_more_capitals && (ORDINARY.contains(&plain.as_str()) || small.contains(lower.as_str()))
 }
 
 fn is_capital(word: &str) -> bool {
@@ -783,6 +1078,67 @@ mod tests {
                 "Send file to Ali.",
             ),
             ("theek hai kal", "Theek hai, bhai. Kal.", "Theek hai. Kal."),
+        ]);
+    }
+
+    /// All from real dictations of one user, where every third long one ended
+    /// sentences with "and".
+    #[test]
+    fn joining_words_begin_the_next_sentence() {
+        check(&[
+            (
+                "there are a lot of issues in it right now and can you perform proper testing",
+                "There are a lot of issues in it right now. Can you perform proper testing?",
+                "There are a lot of issues in it right now. And can you perform proper testing?",
+            ),
+            (
+                "and make the clipboard feature optional",
+                "Make the clipboard feature optional.",
+                "And make the clipboard feature optional.",
+            ),
+            (
+                "the paper in the form of word file and the word file will use endnote",
+                "The paper in the form of Word file. The Word file will use EndNote.",
+                "The paper in the form of Word file. And the Word file will use EndNote.",
+            ),
+            (
+                "it will miss and hit and there are a lot of other issues",
+                "It will miss and hit. There are a lot of other issues.",
+                "It will miss and hit. And there are a lot of other issues.",
+            ),
+            (
+                "wo is tarah se hai ke chaalis minute ka hoga",
+                "Wo is tarah se hai. Chaalis minute ka hoga.",
+                "Wo is tarah se hai. Ke Chaalis minute ka hoga.",
+            ),
+            // A name, "I" and WiFi keep their capitals.
+            (
+                "call me later and ali will come",
+                "Call me later. Ali will come.",
+                "Call me later. And Ali will come.",
+            ),
+            (
+                "that is fine but i am late",
+                "That is fine. I am late.",
+                "That is fine. But I am late.",
+            ),
+            (
+                "it is fast and wifi works",
+                "It is fast. WiFi works.",
+                "It is fast. And WiFi works.",
+            ),
+            // Cut off in the middle of a sentence.
+            (
+                "it works over wifi and",
+                "It works over WiFi.",
+                "It works over WiFi and.",
+            ),
+            // Other words still belong to what came before.
+            (
+                "i will do it tomorrow then we talk",
+                "I will do it. Then we talk.",
+                "I will do it tomorrow. Then we talk.",
+            ),
         ]);
     }
 

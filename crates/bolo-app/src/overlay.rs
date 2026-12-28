@@ -173,12 +173,11 @@ pub fn follow(state: &Arc<AppState>, update: &Update) {
 }
 
 /// How long a message stays that ends a dictation: "Nothing was heard." is read
-/// sooner than why the assistant cannot do something.
+/// sooner than what the assistant can do.
 fn reading(message: &str) -> Duration {
-    if message.chars().count() > 40 {
-        READING
-    } else {
-        READING / 2
+    match message.chars().count() {
+        0..=40 => READING / 2,
+        length => READING + Duration::from_millis(45) * length.saturating_sub(80).min(120) as u32,
     }
 }
 
@@ -204,7 +203,7 @@ fn draw(mini: &Mini, update: &Update, place: Place) {
             say(Look::Note, QUESTION);
         }
         Stage::Done => {
-            say(Look::Note, READING);
+            say(Look::Note, reading(message).max(READING));
             mini.finish(DONE);
         }
         Stage::Dismissed | Stage::Idle => {
@@ -250,7 +249,7 @@ fn draw_bar(bar: &Bar, update: &Update, place: Place, live_preview: bool) {
             if message.is_empty() {
                 bar.change(bar::Look::Done);
             }
-            say(bar::Look::Note, READING);
+            say(bar::Look::Note, reading(message).max(READING));
             bar.finish(DONE);
         }
         Stage::Dismissed | Stage::Idle => {
@@ -271,7 +270,7 @@ fn follow_with_page(state: &AppState, stage: Stage, reading: Option<Duration>) {
     match stage {
         Stage::Starting | Stage::Recording | Stage::Confirming => show(state),
         Stage::Transcribing | Stage::Rewriting => {}
-        Stage::Done => hide_after(state, reading.map_or(DONE, |_| READING)),
+        Stage::Done => hide_after(state, reading.map_or(DONE, |time| time.max(READING))),
         Stage::Dismissed => hide_after(state, reading.unwrap_or_default()),
         Stage::Failed => {
             show(state);

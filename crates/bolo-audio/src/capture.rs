@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample};
+use cpal::{BufferSize, ErrorKind, FromSample, SampleFormat, SizedSample};
 use serde::Serialize;
 
 use crate::decode::downmix;
@@ -19,6 +19,12 @@ use crate::{AudioError, Result, SAMPLE_RATE};
 
 /// How long to wait for a device to open before giving up.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// So much sound Windows keeps for Bolo while the computer is too busy to let it
+/// run. By default it is some 20 ms: a program that renders with all processors
+/// then cuts pieces out of what is being said. More costs no time, because sound is
+/// still passed on as soon as it is there.
+const SPARE_SECONDS: u32 = 2;
 
 /// A microphone id starting with this plays a recording in real time instead,
 /// which is how the smoke tests exercise the whole app without a speaker.
@@ -218,7 +224,10 @@ fn open_stream(
     };
     let label = device_name(&device);
     let format = config.sample_format();
-    let config = config.config();
+    let mut config = config.config();
+    if cfg!(windows) {
+        config.buffer_size = BufferSize::Fixed(config.sample_rate * SPARE_SECONDS);
+    }
     let stream = match format {
         SampleFormat::F32 => build::<f32>(&device, config, on_block, on_error),
         SampleFormat::I16 => build::<i16>(&device, config, on_block, on_error),
@@ -252,11 +261,16 @@ where
     device
         .build_input_stream(
             config,
-            move |data: &[T], _| {
+            move |data: &[T], about| {
                 let frames = data.len() / channels;
-                let captured_at = Instant::now()
-                    .checked_sub(Duration::from_secs_f64(frames as f64 / f64::from(rate)))
-                    .unwrap_or_else(Instant::now);
+                // After a delay, several blocks come at once. Each knows its own time.
+                let heard = about.timestamp();
+                let age = heard
+                    .callback
+                    .checked_duration_since(heard.capture)
+                    .filter(|age| cfg!(windows) && !age.is_zero())
+                    .unwrap_or_else(|| Duration::from_secs_f64(frames as f64 / f64::from(rate)));
+                let captured_at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
                 floats.clear();
                 floats.extend(data.iter().map(|sample| f32::from_sample_(*sample)));
                 downmix(&floats, channels, &mut mono);
@@ -351,4 +365,58 @@ pub fn microphones() -> Result<Vec<InputDevice>> {
             })
         })
         .collect())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+
+    /// Listens to what the computer plays, which here is silence. Nothing is
+    /// recorded from a microphone.
+    #[test]
+    #[ignore = "needs a sound card"]
+    fn a_busy_computer_loses_no_sound() {
+        let device = cpal::default_host()
+            .default_output_device()
+            .expect("a sound card");
+        let format = device.default_output_config().expect("a format");
+        let silence = device
+            .build_output_stream_raw(
+                format.config(),
+                format.sample_format(),
+                |data, _| data.bytes_mut().fill(0),
+                |_| {},
+                None,
+            )
+            .expect("a stream");
+        silence.play().expect("it plays");
+
+        let heard = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&heard);
+        let mut blocks = 0u32;
+        let capture = Capture::open(
+            Source::SystemOutput,
+            move |block| {
+                counter.fetch_add(block.samples.len() as u64, Ordering::SeqCst);
+                blocks += 1;
+                // Now and then the computer has no time for Bolo.
+                if blocks.is_multiple_of(40) {
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+            },
+            |problem| panic!("{problem}"),
+        )
+        .expect("it can be heard");
+        let begun = Instant::now();
+        capture.play().expect("it listens");
+        std::thread::sleep(Duration::from_secs(8));
+        capture.pause();
+        let expected = begun.elapsed().as_secs_f64() * f64::from(SAMPLE_RATE);
+        let share = heard.load(Ordering::SeqCst) as f64 / expected;
+        println!("{:.1} % of the sound arrived", share * 100.0);
+        assert!(share > 0.95, "{share}");
+    }
 }

@@ -4,6 +4,7 @@
 //! speech model. Audio therefore never waits for the model, and the model can
 //! work ahead while the user is still speaking.
 
+use std::collections::HashSet;
 use std::io::{self, BufReader, BufWriter, Write};
 use std::ops::Range;
 use std::path::Path;
@@ -11,7 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
-use crate::engine::{Backend, Device, Engine, EngineError, Model, RunOptions, Segment, Session, Vad};
+use crate::engine::{
+    Backend, Device, Engine, EngineError, Model, RunOptions, Segment, Session, Transcript, Vad,
+};
 use crate::gguf;
 use crate::protocol::{read_frame, write_frame, DeviceChoice, Event, FailureKind, LoadRequest, Request};
 use crate::segmenter::{LoudnessDetector, Piece, Segmenter, Settings, Work};
@@ -581,7 +584,17 @@ fn transcribe(
     start: usize,
     options: &RunOptions,
 ) -> Result<Vec<Segment>, EngineError> {
-    let transcript = session.run_with(audio, options, cancel)?;
+    let transcript = listen(options, session.model().is_whisper(), |options| {
+        session.run_with(audio, options, cancel)
+    })?;
+    let tidy = |text: &str| {
+        let text = remove_loops(text);
+        if options.latin_only {
+            keep_latin(&text)
+        } else {
+            text
+        }
+    };
     let offset = to_ms(start);
     let end = offset + to_ms(audio.len());
     let mut segments: Vec<Segment> = transcript
@@ -590,17 +603,98 @@ fn transcribe(
         .map(|segment| Segment {
             start_ms: (offset + segment.start_ms).min(end),
             end_ms: (offset + segment.end_ms).min(end),
-            text: remove_loops(&segment.text),
+            text: tidy(&segment.text),
         })
+        .filter(|segment| !segment.text.is_empty())
         .collect();
     if segments.is_empty() && !transcript.text.is_empty() {
         segments.push(Segment {
             start_ms: offset,
             end_ms: end,
-            text: remove_loops(&transcript.text),
+            text: tidy(&transcript.text),
         });
     }
     Ok(segments)
+}
+
+/// Unclear speech can make a model repeat one word without end, or write letters of
+/// another language. Then it listens again: without the hints, which it may have
+/// taken for speech, and at last a little less strictly. The best result counts.
+fn listen(
+    options: &RunOptions,
+    is_whisper: bool,
+    mut run: impl FnMut(&RunOptions) -> Result<Transcript, EngineError>,
+) -> Result<Transcript, EngineError> {
+    let mut attempts = vec![options.clone()];
+    if is_whisper {
+        let plain = RunOptions {
+            prompt: None,
+            ..options.clone()
+        };
+        if options.prompt.is_some() {
+            attempts.push(plain.clone());
+        }
+        attempts.push(RunOptions {
+            temperature: 0.2,
+            ..plain
+        });
+    }
+    let mut best: Option<(f32, Transcript)> = None;
+    for attempt in &attempts {
+        let transcript = run(attempt)?;
+        let doubt = doubt(&transcript.text, options.latin_only);
+        if best.as_ref().is_none_or(|(least, _)| doubt < *least) {
+            best = Some((doubt, transcript));
+        }
+        if doubt == 0.0 {
+            break;
+        }
+    }
+    Ok(best.map(|(_, transcript)| transcript).unwrap_or_default())
+}
+
+/// How much of a transcript cannot be right. 0 is fine.
+fn doubt(text: &str, latin_only: bool) -> f32 {
+    /// In real dictations at least 60 of 100 groups of three words are different.
+    /// Where the model is stuck, it is fewer than 20.
+    const VARIETY: f32 = 0.4;
+    let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+    let groups: Vec<&[String]> = words.windows(3).collect();
+    let mut doubt = 0.0;
+    if groups.len() >= 10 {
+        let different: HashSet<&[String]> = groups.iter().copied().collect();
+        let variety = different.len() as f32 / groups.len() as f32;
+        if variety < VARIETY {
+            doubt += 1.0 - variety;
+        }
+    }
+    if latin_only {
+        let letters = text.chars().filter(|letter| letter.is_alphabetic()).count();
+        let foreign = text.chars().filter(|letter| is_foreign(*letter)).count();
+        doubt += foreign as f32 / letters.max(1) as f32;
+    }
+    doubt
+}
+
+/// A letter that is neither Latin nor from the alphabet of Urdu.
+fn is_foreign(letter: char) -> bool {
+    let is_latin = matches!(letter, '\0'..='\u{024f}' | '\u{1e00}'..='\u{1eff}');
+    let is_urdu = matches!(
+        letter,
+        '\u{0600}'..='\u{06ff}' | '\u{0750}'..='\u{077f}' | '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}'
+    );
+    letter.is_alphabetic() && !is_latin && !is_urdu
+}
+
+/// A word with a letter that nobody can have spoken is no word.
+fn keep_latin(text: &str) -> String {
+    if !text.contains(is_foreign) {
+        return text.to_owned();
+    }
+    text.split_whitespace()
+        .filter(|word| !word.contains(is_foreign))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Whisper sometimes gets stuck repeating a phrase on noisy audio. Keep two
@@ -793,6 +887,68 @@ mod tests {
         );
         assert_eq!(remove_loops("bohat bohat shukriya"), "bohat bohat shukriya");
         assert_eq!(remove_loops(""), "");
+    }
+
+    /// Runs [`listen`] with a model that gives these answers, and returns which one
+    /// was taken and how often it was asked.
+    fn heard(answers: &[&str], hint: Option<&str>, latin_only: bool) -> (String, Vec<(bool, f32)>) {
+        let options = RunOptions {
+            prompt: hint.map(str::to_owned),
+            latin_only,
+            ..RunOptions::default()
+        };
+        let mut asked = Vec::new();
+        let transcript = listen(&options, true, |options| {
+            let text = answers[asked.len().min(answers.len() - 1)].to_owned();
+            asked.push((options.prompt.is_some(), options.temperature));
+            Ok(Transcript {
+                text,
+                ..Transcript::default()
+            })
+        })
+        .unwrap();
+        (transcript.text, asked)
+    }
+
+    #[test]
+    fn a_broken_transcript_is_heard_again() {
+        let fine = "kal ki meeting das baje hai aur sab log time pe aa jayen please";
+        assert_eq!(
+            heard(&[fine], Some("Talha"), true),
+            (fine.into(), vec![(true, 0.0)]),
+            "nothing to doubt"
+        );
+        // From a real dictation.
+        let mixed = "see where noании foreverłącz in moment and devote하겠습니다 to the thing";
+        assert_eq!(
+            heard(&[mixed, fine], Some("Talha"), true),
+            (fine.into(), vec![(true, 0.0), (false, 0.0)]),
+            "the hint is left out"
+        );
+        let stuck = "bhai haan to ".repeat(60);
+        assert_eq!(
+            heard(&[&stuck, &stuck, fine], Some("Talha"), true).1,
+            [(true, 0.0), (false, 0.0), (false, 0.2)]
+        );
+        // Without a hint there is one attempt less.
+        assert_eq!(heard(&[&stuck, fine], None, true).1, [(false, 0.0), (false, 0.2)]);
+        // If nothing helps, the least bad one counts.
+        assert_eq!(heard(&[&stuck, mixed, &stuck], Some("Talha"), true).0, mixed);
+        // A model for all languages may write any letters.
+        assert_eq!(heard(&["我們明天見"], None, false).1.len(), 1);
+    }
+
+    #[test]
+    fn words_that_nobody_can_have_said_are_left_out() {
+        assert_eq!(
+            keep_latin("see where noании forever in moment 我們? devote하겠습니다 café"),
+            "see where forever in moment café"
+        );
+        let fine = "Ali ka résumé 100% theek hai, naïve nahi!";
+        assert_eq!(keep_latin(fine), fine);
+        assert_eq!(keep_latin("کل ملتے ہیں"), "کل ملتے ہیں", "Urdu is no mistake");
+        assert_eq!(doubt("really really really good", true), 0.0, "said on purpose");
+        assert_eq!(doubt("", true), 0.0);
     }
 
     #[test]

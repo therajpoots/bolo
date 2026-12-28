@@ -1,4 +1,4 @@
-//! New versions of Bolo: looks for them once a day, gets them ready, and asks
+//! New versions of Bolo: looks for them every half hour, gets them ready, and asks
 //! before one is installed.
 
 use std::path::{Path, PathBuf};
@@ -19,9 +19,14 @@ use crate::{overlay, tray, windows};
 pub const UPDATED: &str = "--updated";
 
 /// Also how long the first look waits, so that it never slows down the start.
-const TICK: Duration = Duration::from_secs(60);
-const HOUR_MS: u64 = 60 * 60 * 1_000;
-const DAY_MS: u64 = 24 * HOUR_MS;
+const TICK: Duration = Duration::from_secs(30);
+const MINUTE_MS: u64 = 60 * 1_000;
+/// GitHub is asked for one small file, which it may be as often as this.
+const LOOK_EVERY_MS: u64 = 30 * MINUTE_MS;
+/// Without internet, it is tried again sooner. So it is when the window is opened,
+/// unless the last look is more recent than this.
+const LOOK_AGAIN_MS: u64 = 10 * MINUTE_MS;
+const DAY_MS: u64 = 24 * 60 * MINUTE_MS;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -57,6 +62,8 @@ pub struct Updates {
     cancel: AtomicBool,
     /// The user asked for the window, so it may take the keyboard.
     pub is_awaited: AtomicBool,
+    /// Somebody is there who would like to know.
+    is_welcome: AtomicBool,
 }
 
 impl Updates {
@@ -104,7 +111,12 @@ fn packaging() -> Packaging {
     }
 }
 
-/// Once a day, unless the user has switched that off.
+/// The window was opened, which is a good moment to hear of a new version.
+pub fn look_soon(state: &AppState) {
+    state.updates.is_welcome.store(true, Ordering::SeqCst);
+}
+
+/// Every half hour, unless the user has switched that off.
 pub fn watch(state: &Arc<AppState>) {
     if !update::is_supported() {
         return;
@@ -121,9 +133,15 @@ pub fn watch(state: &Arc<AppState>) {
                 continue;
             }
             let now = update::now_ms();
-            if now >= next_look_ms {
-                // Without internet, not a whole day has to pass.
-                next_look_ms = now + if look(&state) { DAY_MS } else { HOUR_MS };
+            let is_welcome = state.updates.is_welcome.swap(false, Ordering::SeqCst)
+                && now >= state.memory().looked_ms + LOOK_AGAIN_MS;
+            if now >= next_look_ms || is_welcome {
+                let pause = if look(&state) {
+                    LOOK_EVERY_MS
+                } else {
+                    LOOK_AGAIN_MS
+                };
+                next_look_ms = now + pause;
             }
             let is_wanted = state
                 .updates
@@ -204,7 +222,7 @@ fn look_and_fetch(state: &Arc<AppState>) -> Result<(), DownloadError> {
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
     Install,
-    /// Ask again tomorrow.
+    /// Ask again tomorrow, or as soon as there is an even newer one.
     Later,
     /// Not this version.
     Skip,
@@ -234,7 +252,11 @@ pub fn page(state: &AppState) -> Option<String> {
 }
 
 pub fn postpone(state: &AppState) {
-    state.remember(|memory| memory.quiet_until_ms = update::now_ms() + DAY_MS);
+    let version = state.updates.ready();
+    state.remember(|memory| {
+        memory.quiet_until_ms = update::now_ms() + DAY_MS;
+        memory.postponed = version;
+    });
 }
 
 /// The version to offer in the menu of the notification area.

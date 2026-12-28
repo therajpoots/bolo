@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use arboard::Clipboard;
+use bolo_core::assistant::Folder;
 use bolo_core::config::{InsertMethod, PasteKeys};
 use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers as Mods};
@@ -224,11 +225,18 @@ impl Desktop for PortableDesktop {
             InsertMethod::CopyOnly => return self.copy(text),
             InsertMethod::Type => {
                 let mut keyboard = Enigo::new(&Settings::default()).map_err(other)?;
-                return keyboard.text(text).map_err(other);
+                keyboard.text(text).map_err(other)?;
+                return if options.keep_copy {
+                    self.copy(text.trim_end())
+                } else {
+                    Ok(())
+                };
             }
             InsertMethod::Paste => {}
         }
-        let previous = if options.restore_clipboard {
+        let afterwards = if options.keep_copy {
+            Some(text.trim_end().to_owned())
+        } else if options.restore_clipboard {
             self.clipboard_text()
         } else {
             None
@@ -240,10 +248,10 @@ impl Desktop for PortableDesktop {
             PasteKeys::CtrlShiftV => press(&[COMMAND, Key::Shift], Key::Unicode('v'))?,
             _ => press(&[COMMAND], Key::Unicode('v'))?,
         }
-        if let Some(previous) = previous {
+        if let Some(afterwards) = afterwards {
             std::thread::sleep(options.restore_delay);
             if self.clipboard_text().as_deref() == Some(text) {
-                self.copy(&previous)?;
+                self.copy(&afterwards)?;
             }
         }
         Ok(())
@@ -342,6 +350,18 @@ impl Desktop for PortableDesktop {
 
     fn open_page(&self, address: &str) {
         let _ = Command::new(OPENER).arg(address).spawn();
+    }
+
+    fn open_folder(&self, folder: Folder) {
+        let name = match folder {
+            Folder::Videos if cfg!(target_os = "macos") => "Movies",
+            _ => folder.name(),
+        };
+        if let Some(home) = std::env::var_os("HOME") {
+            let _ = Command::new(OPENER)
+                .arg(std::path::Path::new(&home).join(name))
+                .spawn();
+        }
     }
 
     fn connections(&self) -> Option<Vec<Connection>> {

@@ -15,8 +15,10 @@ pub struct Memory {
     pub looked_ms: u64,
     /// The version the user does not want.
     pub skipped: Option<String>,
-    /// "Later" was the answer. Nobody is asked again before this time.
+    /// "Later" was the answer. Nobody is asked again before this time, …
     pub quiet_until_ms: u64,
+    /// … unless there is a version that is newer than this one.
+    pub postponed: Option<String>,
 }
 
 impl Memory {
@@ -36,7 +38,11 @@ impl Memory {
 
     /// Whether the user wants to be asked about this version now.
     pub fn may_ask(&self, version: &str, now_ms: u64) -> bool {
-        self.skipped.as_deref() != Some(version) && now_ms >= self.quiet_until_ms
+        let is_another = self
+            .postponed
+            .as_deref()
+            .is_some_and(|postponed| postponed != version);
+        self.skipped.as_deref() != Some(version) && (now_ms >= self.quiet_until_ms || is_another)
     }
 }
 
@@ -51,6 +57,9 @@ mod tests {
         memory.quiet_until_ms = 10;
         assert!(!memory.may_ask("9.1.0", 9));
         assert!(memory.may_ask("9.1.0", 10));
+        memory.postponed = Some("9.1.0".into());
+        assert!(!memory.may_ask("9.1.0", 9), "tomorrow");
+        assert!(memory.may_ask("9.1.1", 9), "that one is new");
         memory.skipped = Some("9.1.0".into());
         assert!(!memory.may_ask("9.1.0", 10));
         assert!(

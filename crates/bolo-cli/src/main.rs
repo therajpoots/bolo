@@ -17,6 +17,7 @@ use bolo_core::history::History;
 use bolo_core::update::{self, Packaging};
 use bolo_core::{gguf_check, prompt, rewrite, Config, Paths};
 use bolo_platform::{package, Desktop};
+use bolo_runtime::assistant::decide;
 use bolo_runtime::batch::{Batch, Control};
 use bolo_runtime::language::LanguageService;
 use bolo_runtime::setup::{self, Item};
@@ -450,27 +451,29 @@ fn assist(paths: &Paths, text: &str) -> Result<()> {
     let config = Config::load(&paths.config()).config;
     let hardware = detect(paths, &launcher);
     let desktop: Arc<dyn Desktop> = Arc::new(bolo_platform::desktop());
-    let language = LanguageService::new(launcher, paths.clone(), desktop, hardware, |_| {});
-    language.configure(&config.llm, &config.network, config.speech.go_first);
-    language.prepare(assistant::preamble());
-    let _hold = language.hold(true);
-    let result = language
-        .client(std::time::Duration::from_secs(120))
-        .map_err(|problem| anyhow!("{problem}"))
-        .and_then(|client| {
-            let begun = std::time::Instant::now();
-            let plan = assistant::plan(&client, text, std::time::Duration::from_secs(120))
-                .map_err(|problem| anyhow!("{problem}"))?;
-            println!("{}", serde_json::to_string(&plan)?);
-            eprintln!(
-                "{} [{} ms]",
-                assistant::describe(&plan),
-                begun.elapsed().as_millis()
-            );
-            Ok(())
-        });
+    let language = LanguageService::new(launcher, paths.clone(), Arc::clone(&desktop), hardware, |_| {});
+    let patience = std::time::Duration::from_secs(120);
+    let begun = std::time::Instant::now();
+    let front = desktop.foreground_app();
+    let plan = decide(desktop.as_ref(), front.as_ref(), text, || {
+        language.configure(&config.llm, &config.network, config.speech.go_first);
+        language.prepare(assistant::preamble());
+        let _hold = language.hold(true);
+        let client = language.client(patience).map_err(|problem| problem.to_string())?;
+        assistant::plan(&client, text, patience)
+    });
     language.stop();
-    result
+    let plan = plan.map_err(|problem| anyhow!("{problem}"))?;
+    println!("{}", serde_json::to_string(&plan)?);
+    eprintln!(
+        "{} [{} ms]",
+        plan.answer
+            .clone()
+            .or_else(|| plan.refusal.clone())
+            .unwrap_or_else(|| assistant::describe(&plan)),
+        begun.elapsed().as_millis()
+    );
+    Ok(())
 }
 
 fn rewrite_text(paths: &Paths, mode: &str, context: Option<&str>, text: &str) -> Result<()> {

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use bolo_audio::{decode, samples_to_ms};
+use bolo_core::assistant::Folder;
 use bolo_platform::{
     Action, AppInfo, Connection, Desktop, HotkeyEvent, InsertOptions, InstalledApp, NativeDesktop,
     Permission, Shortcut,
@@ -88,6 +89,11 @@ impl Desktop for Rehearsal {
             .to_vec()
     }
 
+    fn close(&self, window: &AppInfo) -> bolo_platform::Result<()> {
+        self.note(format!("close {}", window.title));
+        Ok(())
+    }
+
     fn launch(&self, app: &InstalledApp, _for_text: bool) -> bolo_platform::Result<()> {
         self.note(format!("open {}", app.name));
         if let Ok(mut front) = self.front.lock() {
@@ -135,6 +141,10 @@ impl Desktop for Rehearsal {
 
     fn open_page(&self, address: &str) {
         self.note(format!("page {address}"));
+    }
+
+    fn open_folder(&self, folder: Folder) {
+        self.note(format!("folder {}", folder.name()));
     }
 
     fn connections(&self) -> Option<Vec<Connection>> {

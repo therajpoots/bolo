@@ -1,4 +1,4 @@
-//! Pasting without losing what the user had on the clipboard.
+//! Pasting, with the user's clipboard put back or the text left on it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -207,37 +207,54 @@ pub fn set_text(text: &str, private: bool) -> Result<()> {
     Ok(())
 }
 
-/// Paste `text` into the focused app and put the user's clipboard back.
+/// What the clipboard has in it once the text is pasted.
+enum Afterwards {
+    /// What the user had copied before.
+    PutBack(Backup),
+    /// The text, without the space that keeps two dictations apart.
+    Keep(String),
+    Nothing,
+}
+
+/// Paste `text` into the focused app. Afterwards the clipboard has in it what the
+/// options say.
 pub fn paste(text: &str, options: &InsertOptions) -> Result<()> {
     wait_for_pending_restore();
-    let backup = if options.restore_clipboard {
-        Some(Backup::take()?)
+    let afterwards = if options.keep_copy {
+        Afterwards::Keep(text.trim_end().to_owned())
+    } else if options.restore_clipboard {
+        Afterwards::PutBack(Backup::take()?)
     } else {
-        None
+        Afterwards::Nothing
     };
     // Rather type than destroy a clipboard that could not be saved in full.
-    if backup.as_ref().is_some_and(|backup| !backup.complete) && !text.contains('\n') {
+    if matches!(&afterwards, Afterwards::PutBack(backup) if !backup.complete) && !text.contains('\n') {
         return input::type_text(text);
     }
 
-    set_text(text, backup.is_some())?;
+    set_text(text, !matches!(afterwards, Afterwards::Nothing))?;
     let ours = sequence_number();
     wait_until_free();
-    input::press_paste(options.keys)?;
-
-    if let Some(backup) = backup {
-        let delay = options.restore_delay;
-        RESTORE_PENDING.store(true, Ordering::SeqCst);
-        std::thread::spawn(move || {
-            std::thread::sleep(delay);
-            // If anything else was copied since, that is what the user wants.
-            if sequence_number() == ours {
-                let _ = backup.restore();
-            }
-            RESTORE_PENDING.store(false, Ordering::SeqCst);
-        });
+    let pasted = input::press_paste(options.keys);
+    if matches!(afterwards, Afterwards::Nothing) {
+        return pasted;
     }
-    Ok(())
+    let delay = options.restore_delay;
+    RESTORE_PENDING.store(true, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        // If anything else was copied since, that is what the user wants.
+        if sequence_number() == ours {
+            let _ = match afterwards {
+                Afterwards::PutBack(backup) => backup.restore(),
+                // Now it also gets into the clipboard history, once.
+                Afterwards::Keep(text) => set_text(&text, false),
+                Afterwards::Nothing => Ok(()),
+            };
+        }
+        RESTORE_PENDING.store(false, Ordering::SeqCst);
+    });
+    pasted
 }
 
 /// Clipboard tools, browsers and Windows itself look at every change right

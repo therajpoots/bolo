@@ -32,7 +32,8 @@ recording never delays a sentence.
 4. Key up: the last piece is transcribed.
 5. Unless the mode is Raw, the text goes to the language model. The reply is compared with what was
    said (see below). Model missing, slow or wrong: the exact words are used.
-6. The text is pasted at the cursor and the clipboard is put back.
+6. The text is pasted at the cursor. It stays on the clipboard, or what was there before is put back,
+   as the settings say.
 7. The result is stored in SQLite.
 
 One thread owns the state of a dictation and reacts to messages, so there are no locks to get wrong.
@@ -77,22 +78,28 @@ If a check fails, you get your exact words and a short explanation.
 A second key to hold turns speech into a command (`hotkeys.assistant`; there is none until the user
 chooses one). It goes the way of a dictation until there is a transcript. Then:
 
-1. **Plan.** The language model answers with JSON (`crates/bolo-core/src/assistant.rs`), and the server
-   is given a schema that allows nothing else. There are four steps: open an app of the Start menu, write,
-   open a web page, search the web. Urdu numbers and days become digits and English names first.
-2. **Check.** Bolo reads the plan strictly. A step that is not one of the four, a command line, or an
-   address that is not of the web spoils the whole plan. Numbers, days, apps and sites that nobody said are
-   noted as doubts.
+1. **Plan.** The usual commands, such as "open Chrome" and "chrome band karo", are understood by rules
+   (`crates/bolo-core/src/commands.rs`): at once, and the same every time. For all others the language model
+   answers with JSON (`crates/bolo-core/src/assistant.rs`), and the server is given a schema that allows
+   nothing else. It has five steps: open an app of the Start menu, write, open a web page, search the web,
+   close an app. Urdu numbers and days become digits and English names first.
+2. **Check.** Bolo reads the plan strictly. A step that is not one of the five, a command line, or an
+   address that is not of the web spoils the whole plan. If the model repeats one of its examples, opens
+   what should be closed, or closes what nobody wanted closed, it is asked again without the examples.
+   Numbers, days, apps and sites that nobody said are noted as doubts. A day or a time that the model does not
+   leave out becomes a blank.
 3. **Ask.** Whatever the model wrote is shown before it is typed, and so is every doubt that is left after
-   the model had a second try. A tap of the same key says yes, Esc says no; holding the key for another
-   command, or 25 seconds without an answer, mean no too. Only new Notepad drafts without a doubt can skip
-   this, if the user allows it.
+   the model had a second try. Closing an app is always asked about, with the unsaved work that its title
+   gives away. A tap of the same key or a spoken "yes" says yes, Esc says no; another command, or 25 seconds
+   without an answer, mean no too. If the key is held but nothing is said, the question comes again. The
+   user's own words after "type" need no question, and new Notepad drafts without a doubt can skip it if the
+   user allows that.
 4. **Do.** `crates/bolo-runtime/src/assistant.rs` starts the app outside Bolo's own network lock, helps
    its window to the front if Windows holds it back, and writes only when it has stayed there. It never
    writes into a terminal, into Bolo or into a web page. An editor has to show a new document first: Word
    and PowerPoint are started with one, the others get Ctrl+N, and the title of the window tells whether
-   that worked. If something is not as expected, it stops, and the text is on the clipboard. Escape stops
-   it at any time.
+   that worked. If something is not as expected, it stops, and the text is on the clipboard. An app is closed
+   as its X does it, so it can still ask whether to save. Escape stops it at any time.
 
 The model never chooses keys, programs by path, or commands. Whoever wants another step has to add it in
 Rust, with its own checks. `bolo-cli assist` shows a plan without doing it, and `bolo-cli smoke assistant`
@@ -118,9 +125,9 @@ any static web server to work on it with sample data; see the first lines of
 
 | | Windows 10/11 | macOS (Apple Silicon) | Linux (X11) |
 |---|---|---|---|
-| Key to hold | any modifier, Caps Lock or function key | function key or combination | function key or combination |
+| Key to hold | any modifier, combination, Caps Lock or function key | function key or combination | function key or combination |
 | Insert text | clipboard + `SendInput`, or typing | clipboard + Cmd+V, or typing | clipboard + Ctrl+V, or typing |
-| Clipboard restore | all formats | text | text |
+| Clipboard restore, if wanted | all formats | text | text |
 | Selected text | UI Automation, then Ctrl+Insert | Cmd+C | Ctrl+C |
 | System sound in meetings | WASAPI loopback | Core Audio tap (14.6+) | PulseAudio/PipeWire monitor |
 | Speech and language engine | CPU, Vulkan | Metal | CPU, Vulkan |
@@ -154,9 +161,22 @@ any static web server to work on it with sample data; see the first lines of
   Windows' own count, because the graphics driver also promises memory that others will not give up.
   Bolo keeps looking: if other programs fill the card later, the language model moves to the
   processor within seconds, and back when there is room.
+- **Keys held together.** `RegisterHotKey` reports Ctrl+Space only if Ctrl goes down first. Fingers are
+  not that orderly, and with Right Ctrl as the key for dictating, the wrong thing began. So a keyboard hook
+  looks at both keys (`crates/bolo-platform/src/windows/keys.rs`): the order does not matter, nor which one
+  is let go first, and a dictation that has just begun turns into a command without losing a word. Windows
+  silently removes the hook of a program that was once too slow, so it is renewed every 15 seconds and its
+  thread goes before others.
+- **Never at random.** When Whisper is unsure, the usual second try picks words more and more by chance. That
+  put Korean and Chinese into the middle of English sentences. Bolo always takes the likeliest word. If a
+  transcript goes round in circles or has letters the model was never meant to write, it listens again without
+  the hints, then a little less strictly, and keeps the best (`listen` in `crates/bolo-engine/src/worker.rs`).
+- **Two seconds of patience.** By default Windows keeps about 20 ms of sound for a program. While Blender
+  renders with every processor, that is not enough, and pieces of a sentence are gone. Bolo asks for two
+  seconds. In a test with stalls of 300 ms, 98 % of the sound arrived instead of 59 %.
 - **Programs that run as administrator.** Windows hides every key from Bolo while one of them is in
   front, so holding the key would silently do nothing. Bolo notices such a program, says so once, and
-  offers to restart itself as administrator.
+  offers to restart itself as administrator. A combination such as Ctrl+Space still works there.
 - **The bar and the mini are drawn without a browser.** As a page, seven moving bars took half a
   processor core and kept a browser engine with 270 MB in memory all day. On Windows Bolo now calculates
   the pictures itself (`crates/bolo-app/src/bar` and `crates/bolo-app/src/mini`), in a window that exists

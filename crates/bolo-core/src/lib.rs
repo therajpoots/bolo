@@ -3,6 +3,7 @@
 pub mod assistant;
 mod calendar;
 pub mod catalog;
+pub mod commands;
 pub mod config;
 pub mod download;
 pub mod export;

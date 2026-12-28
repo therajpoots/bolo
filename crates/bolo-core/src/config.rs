@@ -296,6 +296,9 @@ pub struct AppRule {
 #[serde(default)]
 pub struct OutputConfig {
     pub method: InsertMethod,
+    /// Leave the text on the clipboard as well. If it went to the wrong place, it can
+    /// be pasted again. What was copied before is then not put back.
+    pub keep_copy: bool,
     pub restore_clipboard: bool,
     /// How long the target app gets to read the clipboard before it is restored.
     /// A busy computer can need most of this. If you copy something else in the
@@ -310,6 +313,7 @@ impl Default for OutputConfig {
     fn default() -> Self {
         Self {
             method: InsertMethod::Paste,
+            keep_copy: true,
             restore_clipboard: true,
             restore_delay_ms: 900,
             trailing_space: true,

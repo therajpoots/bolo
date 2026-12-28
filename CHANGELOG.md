@@ -2,6 +2,22 @@
 
 The part about a version is also shown by Bolo before it installs that version, so it is written for people who use Bolo.
 
+## 0.5.1
+
+**The assistant does what you say, and your words come out clean.**
+
+- *Ctrl+Space* works every time. Before, it only counted if you pressed Ctrl first; the other way round nothing happened, or a dictation began. Now the order does not matter, a slow start does not cost your first word, and Bolo no longer loses the key on a busy computer or in front of programs that run as administrator.
+- No more Chinese or Korean words in the middle of a sentence. When the speech model was unsure, it was allowed to guess at random. Bolo no longer lets it.
+- Fewer missing words while Blender or a game keeps the computer busy: Windows threw away pieces of the sound before Bolo could take them.
+- What you dictate is now also on the clipboard. If the cursor was in the wrong place, just press Ctrl+V where the text belongs. You can switch this off under *Settings → Inserting text*.
+- The assistant closes apps: "close Chrome", "ye program band karo". It always asks first and tells you which work is not saved. Before, "chrome band karo" could open Chrome.
+- The usual commands now work at once and without the language model: open, close, search, type, folders such as "open downloads", the time and the date. You can give several at once: "calculator band karo aur notepad kholo".
+- Say "type" or "likho ke", and your own words are written, not an answer to them. Say "yes" or "haan" instead of tapping the key.
+- The assistant no longer makes up days and times in a letter. It leaves a blank for you to fill in.
+- *Esc* stops the assistant while it thinks, and the next dictation no longer waits for it.
+- No more stray "and?" in the middle of long dictations.
+- Bolo looks for a new version every half hour and when you open its window, not just once a day.
+
 ## 0.5.0
 
 - *Assistant*: hold a second key and tell Bolo what to do, in Roman Urdu or English: "notepad kholo aur kal ki meeting ka agenda likho", "calculator kholo", "Lahore ka mausam search karo". It opens apps and web pages and writes text, and shows you what it will write before it does. Choose the key under *Settings → Assistant*. It uses the language model you already have, and works on Windows.

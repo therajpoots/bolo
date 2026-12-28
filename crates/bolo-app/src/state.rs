@@ -279,8 +279,8 @@ impl AppState {
             let busy = matches!(stage, Stage::Starting | Stage::Recording | Stage::Transcribing);
             self.files.set_paused(busy);
             self.meetings.set_paused(busy);
-            self.dictating
-                .store(busy || *stage == Stage::Rewriting, Ordering::SeqCst);
+            let is_under_way = busy || matches!(stage, Stage::Rewriting | Stage::Confirming);
+            self.dictating.store(is_under_way, Ordering::SeqCst);
             let (app, stage) = (self.app.clone(), *stage);
             let _ = self.app.run_on_main_thread(move || tray::show_stage(&app, stage));
         }

@@ -337,7 +337,7 @@ fn consonants(word: &str) -> String {
     bones
 }
 
-fn edit_distance(left: &str, right: &str) -> usize {
+pub(crate) fn edit_distance(left: &str, right: &str) -> usize {
     let right: Vec<char> = right.chars().collect();
     let mut row: Vec<usize> = (0..=right.len()).collect();
     for (i, a) in left.chars().enumerate() {
@@ -427,6 +427,58 @@ pub(crate) fn not_said(source: &str, written: &str) -> Vec<String> {
     let dates = calendar::not_said(&words(source), &words(written));
     not_said.extend(dates.into_iter().map(str::to_owned));
     not_said
+}
+
+/// `text` with a blank wherever it has `slip`, which is one of [`not_said`]. Only days,
+/// months, years and times, and `None` for the rest: a long number can be the one
+/// that was said, written in another way.
+pub(crate) fn with_blank(text: &str, slip: &str) -> Option<String> {
+    const BLANK: &str = "___";
+    let is_number = !slip.is_empty() && slip.bytes().all(|byte| byte.is_ascii_digit());
+    let is_year = slip.len() == 4 && (slip.starts_with("19") || slip.starts_with("20"));
+    if !calendar::is_name(slip) && !(is_number && (slip.len() <= 2 || is_year)) {
+        return None;
+    }
+    let mut changed = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(char::is_alphanumeric) {
+        let (between, word) = rest.split_at(start);
+        changed.push_str(between);
+        let end = word
+            .find(|character: char| !character.is_alphanumeric())
+            .unwrap_or(word.len());
+        let (word, after) = word.split_at(end);
+        rest = after;
+        // "5th", "5pm" and "10:30".
+        let ending = word.strip_prefix(slip).filter(|_| is_number);
+        let is_slip = word.eq_ignore_ascii_case(slip)
+            || ending.is_some_and(|ending| ["st", "nd", "rd", "th", "am", "pm"].contains(&ending));
+        if !is_slip {
+            changed.push_str(word);
+            continue;
+        }
+        changed.push_str(BLANK);
+        let minutes = |text: &str| {
+            let digits = text.strip_prefix(':')?.get(..2)?;
+            digits.bytes().all(|byte| byte.is_ascii_digit()).then_some(3)
+        };
+        if let Some(length) = minutes(rest).filter(|_| is_number) {
+            rest = &rest[length..];
+        }
+    }
+    changed.push_str(rest);
+    // "15th October" is one thing to fill in.
+    let twice = format!("{BLANK} {BLANK}");
+    while changed.contains(&twice) {
+        changed = changed.replace(&twice, BLANK);
+    }
+    // "Tomorrow, the 10th" says enough without its second half.
+    for day in ["today", "tomorrow", "yesterday"] {
+        changed = changed
+            .replace(&format!("{day}, the {BLANK}"), day)
+            .replace(&format!("{day}, {BLANK}"), day);
+    }
+    Some(changed)
 }
 
 /// Digits that were said but are missing in `written`, where they may also stand
@@ -584,6 +636,25 @@ mod tests {
 
     fn fix(spoken: &str, written: &str) -> Result<String, Rejection> {
         review(ModeKind::Fix, spoken, "", written, true)
+    }
+
+    #[test]
+    fn made_up_days_become_blanks() {
+        for (text, slip, expected) in [
+            ("from the 5th to the 7th", "5", Some("from the ___ to the 7th")),
+            ("at 10:30 AM, room 10", "10", Some("at ___ AM, room ___")),
+            ("at 5pm or 15:05", "5", Some("at ___ or 15:05")),
+            ("on Monday, not today", "Monday", Some("on ___, not today")),
+            ("since 2024", "2024", Some("since ___")),
+            ("call 03001234567", "03001234567", None),
+            ("Rs. 1500", "1500", None),
+        ] {
+            assert_eq!(with_blank(text, slip).as_deref(), expected, "{text}");
+        }
+        let tomorrow = with_blank("I request leave for tomorrow, 10th.", "10");
+        assert_eq!(tomorrow.as_deref(), Some("I request leave for tomorrow."));
+        let october = with_blank("due 15th October", "15").unwrap();
+        assert_eq!(with_blank(&october, "October").as_deref(), Some("due ___"));
     }
 
     #[test]

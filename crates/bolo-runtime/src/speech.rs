@@ -153,11 +153,13 @@ pub fn run_options(
     vocabulary: &Vocabulary,
     timestamps: bool,
 ) -> RunOptions {
+    let is_english = model.language.as_deref() == Some("en");
     RunOptions {
         language: model.language.clone(),
-        translate: false,
         timestamps,
         prompt: config.hint_vocabulary.then(|| vocabulary.speech_hint()).flatten(),
+        latin_only: is_english || model.spec.is_some_and(|spec| spec.latin_only),
+        ..RunOptions::default()
     }
 }
 

@@ -6,14 +6,18 @@
 //! variable in the environment therefore cannot get around it.
 
 use std::fmt;
+use std::io;
 use std::net::{IpAddr, Ipv6Addr};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ureq::config::Config as HttpConfig;
 use ureq::http::Uri;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+use ureq::unversioned::transport::{
+    time, Buffers, ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport,
+};
 use ureq::Agent;
 
 /// How far a connection may go.
@@ -118,6 +122,15 @@ struct GuardedResolver {
     system: DefaultResolver,
 }
 
+impl GuardedResolver {
+    fn new(reach: Reach) -> Self {
+        Self {
+            reach,
+            system: DefaultResolver::default(),
+        }
+    }
+}
+
 impl Resolver for GuardedResolver {
     fn resolve(
         &self,
@@ -141,10 +154,114 @@ impl Resolver for GuardedResolver {
     }
 }
 
+/// Says whether nobody wants the answer to a request any more. Then the connection
+/// is closed, which is how a server learns that it can stop working on it.
+#[derive(Clone)]
+pub struct Interrupt(Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl Interrupt {
+    pub fn when(is_over: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(Arc::new(is_over))
+    }
+
+    pub fn never() -> Self {
+        Self::when(|| false)
+    }
+
+    pub fn is_over(&self) -> bool {
+        (self.0)()
+    }
+}
+
+impl fmt::Debug for Interrupt {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "Interrupt({})", self.is_over())
+    }
+}
+
+/// How often it is looked at while an answer is awaited.
+const LOOK: Duration = Duration::from_millis(60);
+
+impl<In: Transport> Connector<In> for Interrupt {
+    type Out = Interruptible<In>;
+
+    fn connect(
+        &self,
+        _details: &ConnectionDetails,
+        chained: Option<In>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        Ok(chained.map(|inner| Interruptible {
+            inner,
+            interrupt: self.clone(),
+        }))
+    }
+}
+
+#[derive(Debug)]
+pub struct Interruptible<T> {
+    inner: T,
+    interrupt: Interrupt,
+}
+
+impl<T: Transport> Transport for Interruptible<T> {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.inner.buffers()
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        self.inner.transmit_output(amount, timeout)
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        let whole = timeout.for_read();
+        let begun = Instant::now();
+        loop {
+            if self.interrupt.is_over() {
+                return Err(ureq::Error::Io(io::ErrorKind::ConnectionAborted.into()));
+            }
+            let left = whole.after.saturating_sub(begun.elapsed());
+            let short = NextTimeout {
+                after: time::Duration::Exact(left.min(LOOK)),
+                per_read: None,
+                ..whole
+            };
+            match self.inner.await_input(short) {
+                Err(ureq::Error::Timeout(_)) if left > LOOK => {}
+                result => return result,
+            }
+        }
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.inner.is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        self.inner.is_tls()
+    }
+}
+
 /// An HTTP client that can only reach what `reach` allows.
 pub fn client(reach: Reach, total_timeout: Option<Duration>) -> Agent {
+    Agent::with_parts(
+        configuration(reach, total_timeout),
+        DefaultConnector::default(),
+        GuardedResolver::new(reach),
+    )
+}
+
+/// The same, for a request that may become unnecessary while it is answered.
+pub fn interruptible_client(reach: Reach, total_timeout: Option<Duration>, interrupt: Interrupt) -> Agent {
+    Agent::with_parts(
+        configuration(reach, total_timeout),
+        DefaultConnector::default().chain(interrupt),
+        GuardedResolver::new(reach),
+    )
+}
+
+fn configuration(reach: Reach, total_timeout: Option<Duration>) -> HttpConfig {
     let downloading = reach == Reach::Downloads;
-    let config = Agent::config_builder()
+    Agent::config_builder()
         // HTTP_PROXY would send local requests to another machine.
         .proxy(None)
         .tls_config(
@@ -162,15 +279,7 @@ pub fn client(reach: Reach, total_timeout: Option<Duration>) -> Agent {
         // A stalled download is retried instead of hanging forever.
         .timeout_per_read(downloading.then_some(Duration::from_secs(45)))
         .user_agent(concat!("bolo/", env!("CARGO_PKG_VERSION")))
-        .build();
-    Agent::with_parts(
-        config,
-        DefaultConnector::default(),
-        GuardedResolver {
-            reach,
-            system: DefaultResolver::default(),
-        },
-    )
+        .build()
 }
 
 /// The policy's own message when that is why a request failed.
@@ -284,6 +393,30 @@ mod tests {
     fn local_servers_work() {
         let url = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         assert_eq!(get(Reach::Loopback, &url).unwrap(), 200);
+    }
+
+    #[test]
+    fn a_request_ends_when_nobody_wants_the_answer() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let (tell, hears) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 2048]);
+            // It thinks for as long as somebody is there.
+            let begun = Instant::now();
+            let is_gone = matches!(stream.read(&mut [0u8; 16]), Ok(0) | Err(_));
+            let _ = tell.send((is_gone, begun.elapsed()));
+        });
+        let begun = Instant::now();
+        let interrupt = Interrupt::when(move || begun.elapsed() > Duration::from_millis(300));
+        let result = interruptible_client(Reach::Loopback, Some(Duration::from_secs(20)), interrupt)
+            .get(&url)
+            .call();
+        assert!(result.is_err());
+        assert!(begun.elapsed() < Duration::from_secs(3), "{:?}", begun.elapsed());
+        let (is_gone, waited) = hears.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(is_gone && waited < Duration::from_secs(3), "the server can stop");
     }
 
     #[test]
