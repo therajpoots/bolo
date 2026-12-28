@@ -367,7 +367,7 @@ pub fn microphones() -> Result<Vec<InputDevice>> {
         .collect())
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
@@ -376,7 +376,6 @@ mod tests {
 
     /// Listens to what the computer plays, which here is silence. Nothing is
     /// recorded from a microphone.
-    #[cfg(windows)]
     #[test]
     #[ignore = "needs a sound card"]
     fn a_busy_computer_loses_no_sound() {
