@@ -2,7 +2,7 @@
 
 The part about a version is also shown by Bolo before it installs that version, so it is written for people who use Bolo.
 
-## Next
+## 0.5.0
 
 - *Assistant*: hold a second key and tell Bolo what to do, in Roman Urdu or English: "notepad kholo aur kal ki meeting ka agenda likho", "calculator kholo", "Lahore ka mausam search karo". It opens apps and web pages and writes text, and shows you what it will write before it does. Choose the key under *Settings → Assistant*. It uses the language model you already have, and works on Windows.
 - The bar no longer needs a browser on Windows. Bolo draws it itself, as it does the mini.

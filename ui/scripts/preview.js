@@ -168,11 +168,11 @@ const models = [
 ];
 
 const RELEASE = {
-  version: "0.4.1",
+  version: "0.5.0",
   notes:
-    "- Windows Search now finds Bolo when you type its name, and it is listed under *All apps* in the Start menu. Its entry there carries Bolo's own app ID, which Windows needs to treat it as an app. Bolo keeps that entry in order whenever it starts: it makes it again if it is missing, and points it to Bolo if you moved its folder.\n- If Bolo still does not show up, sign out of Windows and back in. Windows sometimes takes new apps into its search only then.",
-  published: "2026-12-28T17:00:00Z",
-  page: "https://github.com/therajpoots/bolo/releases/tag/v0.4.1",
+    "- *Assistant*: hold a second key and tell Bolo what to do, in Roman Urdu or English: \"notepad kholo aur kal ki meeting ka agenda likho\", \"calculator kholo\", \"Lahore ka mausam search karo\". It opens apps and web pages and writes text, and shows you what it will write before it does. Choose the key under *Settings → Assistant*. It uses the language model you already have, and works on Windows.\n- The bar no longer needs a browser on Windows. Bolo draws it itself, as it does the mini.\n- \"Saadhe\" is understood in every spelling: \"saadhe teen hazaar\" is 3,500, \"saade nau baje\" is 9:30.",
+  published: "2026-12-28T19:45:00Z",
+  page: "https://github.com/therajpoots/bolo/releases/tag/v0.5.0",
   bytes: 11_600_000,
 };
 let update = location.pathname.includes("update")
