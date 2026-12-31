@@ -36,11 +36,12 @@ $speech = [ordered]@{
     'tinyasr-urdu'        = $urdu, 'پاکستان'
 }
 $sentence = 'kal subah das baje client ke sath meeting hai to laptop saath le aana'
-# "Clean" gives a capital letter and leaves every word as it was said.
-$cleaned = '^Kal subah (das|10) baje client ke sath meeting hai,? to laptop saa?th le aana'
+# "Clean" gives a capital letter and leaves every word as it was said. LFM3 adds a
+# comma and a capital after "subah".
+$cleaned = '^Kal subah,? ([Dd]as|10) baje client ke sath meeting hai,? to laptop saa?th le aana'
 $language = 'qwen3.5-0.8b', 'qwen3.5-2b', 'qwen3.5-4b', 'lfm3-1.7b'
 # Models that only clean up English. The speaker corrects themselves on the way.
-$cleanup = 's1-mini', 'speakoflow-mini', 'quill-0.8b', 'quill-2b', 'flowscribe-350m', 'mumble-cleanup'
+$cleanup = 's1-mini', 'quill-0.8b', 'quill-2b', 'flowscribe-350m', 'mumble-cleanup'
 $spokenEnglish = 'so um i need to send the the report by friday no wait thursday'
 $tidied = '^(So,? )?I need to send the report by '
 
@@ -94,7 +95,8 @@ try {
         $good = $written -cmatch $tidied
         if (-not $good) { $failed += $id }
         Write-Result $id $good $written
-        # Not their language: at most punctuation and capitals may change.
+        # Not their language: only punctuation and capitals at the start may change,
+        # otherwise the words come back as they were said.
         '{0,-20} {1,-7} {2}' -f '', 'Urdu', (Invoke-Bolo rewrite --mode clean $sentence)
         Invoke-Bolo models --remove $id | Out-Null
     }

@@ -90,6 +90,8 @@ fn run(state: &Arc<AppState>, wanted: &[(String, Vec<Item>)]) -> Result<(), Stri
 /// After an update, Bolo can need newer engines than those that came with the
 /// models. Getting them is part of the update the user agreed to.
 pub fn renew_engines(state: &Arc<AppState>) {
+    // Models that are no longer offered could not be deleted under Models.
+    bolo_core::catalog::remove_retired(&state.paths);
     let ids: Vec<String> = setup::outdated_engines(&state.paths)
         .iter()
         .map(|item| item.id().to_owned())

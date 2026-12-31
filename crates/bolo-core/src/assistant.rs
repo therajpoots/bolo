@@ -1570,7 +1570,7 @@ mod tests {
         use crate::net::Reach;
         // Nothing listens there: asking would fail differently.
         let url = "http://127.0.0.1:9".to_owned();
-        let model = crate::catalog::find("speakoflow-mini").unwrap();
+        let model = crate::catalog::find("quill-0.8b").unwrap();
         let client =
             LlmClient::new(Endpoint::LlamaCpp { url, api_key: None }, Reach::Loopback).running(model);
         let problem = plan(&client, "open notepad", Duration::from_secs(1)).unwrap_err();

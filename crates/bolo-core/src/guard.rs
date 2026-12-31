@@ -27,6 +27,8 @@ pub enum Rejection {
     LostNegation,
     InventedAddress(String),
     ScriptChanged,
+    /// Capitals in the middle of sentences, where nobody would write them.
+    Capitals,
 }
 
 impl fmt::Display for Rejection {
@@ -61,6 +63,10 @@ impl fmt::Display for Rejection {
                 )
             }
             Self::ScriptChanged => write!(formatter, "the rewrite switched to another script"),
+            Self::Capitals => write!(
+                formatter,
+                "the rewrite gave words capitals in the middle of a sentence"
+            ),
         }
     }
 }
@@ -140,11 +146,13 @@ pub fn review(
 /// English it was trained to apply what the speaker corrected ("Friday, no,
 /// Thursday") and to write numbers its own way, so more may change than in a
 /// fix. Added words, an answer or much less text are still turned away. Other
-/// languages are new to these models: there only punctuation, capitals and
-/// dropped fillers are taken, as from any fix.
+/// languages are new to these models, see [`only_punctuated`].
 pub fn review_cleanup(spoken: &str, written: &str, strict: bool) -> Result<String, Rejection> {
-    if !strict || language::of(spoken) != Some(Language::English) {
-        return review(ModeKind::Fix, spoken, "", written, strict);
+    if !strict {
+        return review(ModeKind::Fix, spoken, "", written, false);
+    }
+    if language::of(spoken) != Some(Language::English) {
+        return only_punctuated(spoken, written);
     }
     let written = strip_wrapping(written);
     if written.is_empty() {
@@ -174,6 +182,49 @@ pub fn review_cleanup(spoken: &str, written: &str, strict: bool) -> Result<Strin
     // A correction leaves out what it corrects, but not much more.
     if dropped.len() > 1 + kept.len() * 2 / 5 {
         return Err(Rejection::DroppedWords(dropped));
+    }
+    Ok(written)
+}
+
+/// What a model may change in a language it does not know: punctuation, a
+/// capital where a sentence begins or for a name, and fillers and repeats left
+/// out. Some of them write "Kal Subah Das Baje" or join words, so everything
+/// else is turned away.
+fn only_punctuated(spoken: &str, written: &str) -> Result<String, Rejection> {
+    let written = strip_wrapping(written);
+    if written.is_empty() {
+        return Err(Rejection::Empty);
+    }
+    let said = words(spoken);
+    let mut tidied: Vec<String> = said.iter().filter(|word| !is_filler(word)).cloned().collect();
+    tidied.dedup();
+    let got = words(&written);
+    if got != said && got != tidied {
+        let added = unsupported(&got, &said);
+        return Err(if added.is_empty() {
+            Rejection::DroppedWords(unsupported(&said, &got))
+        } else {
+            Rejection::AddedWords(added)
+        });
+    }
+    // A name or two may get a capital, every other word may not.
+    let capitalized = |word: &str| word.chars().next().is_some_and(char::is_uppercase);
+    let was_capitalized: Vec<String> = spoken
+        .split_whitespace()
+        .filter(|word| capitalized(word))
+        .map(|word| words(word).concat())
+        .collect();
+    let mut inside = 0;
+    let mut starts = true;
+    for token in written.split_whitespace() {
+        let word = words(token).concat();
+        if !starts && capitalized(token) && word.len() > 1 && !was_capitalized.contains(&word) {
+            inside += 1;
+        }
+        starts = token.ends_with(['.', '?', '!', ':']);
+    }
+    if inside > 1 + got.len() / 8 {
+        return Err(Rejection::Capitals);
     }
     Ok(written)
 }
@@ -914,12 +965,31 @@ mod tests {
 
     #[test]
     fn a_cleanup_model_only_punctuates_roman_urdu() {
-        let spoken = "kal dus tareekh ko meeting hai";
-        // The words that were said come back; only the punctuation stays.
+        let spoken = "um kal subah das baje ali ke sath meeting hai to to laptop saath le aana";
+        // What Quill and FlowScribe write.
+        for good in [
+            "Kal subah das baje Ali ke sath meeting hai, to laptop saath le aana.",
+            "Kal subah das baje ali ke sath meeting hai to laptop saath le aana.",
+        ] {
+            assert_eq!(review_cleanup(spoken, good, true).as_deref(), Ok(good));
+        }
+        // What S1-mini and Mumble Cleanup wrote on the first try.
         assert_eq!(
-            review_cleanup(spoken, "Kal dusri tareekh ko meeting hai.", true).as_deref(),
-            Ok("Kal dus tareekh ko meeting hai.")
+            review_cleanup(
+                spoken,
+                "Kal Subah Das Baje Ali ke sath meeting hai to laptop saath le aana.",
+                true
+            ),
+            Err(Rejection::Capitals)
         );
-        assert!(review_cleanup(spoken, "The meeting is tomorrow, on the 10th.", true).is_err());
+        assert!(review_cleanup(
+            spoken,
+            "Kal subah: dasbaje Ali. Ke, Sath meeting hai to laptop saath. Leana.",
+            true
+        )
+        .is_err());
+        assert!(review_cleanup(spoken, "The meeting is tomorrow at 10 with Ali.", true).is_err());
+        // Without the checks, whatever it wrote is used.
+        assert!(review_cleanup(spoken, "Kal Subah Das Baje.", false).is_ok());
     }
 }

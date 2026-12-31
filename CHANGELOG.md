@@ -2,6 +2,11 @@
 
 The part about a version is also shown by Bolo before it installs that version, so it is written for people who use Bolo.
 
+## 0.6.1
+
+- *SpeakoFlow Mini* is no longer offered. It expects rules that Bolo does not have to add punctuation and capitals first, so on its own it wrote "so um i need to send the report by thursday". If you downloaded it, Bolo deletes it to give the space back.
+- The models under *Cleanup only* know English, not Roman Urdu. There they may now only add punctuation, and capitals where a sentence begins. Some wrote "Kal Subah Das Baje" or joined words; then your words are inserted as you said them.
+
 ## 0.6.0
 
 **New versions install themselves, and seven more language models to choose from.**

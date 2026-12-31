@@ -16,7 +16,6 @@ repository. They are downloaded from their authors when you ask for them, and ke
 | Qwen3.5 (0.8B, 2B, 4B) | Alibaba Qwen, converted by [Unsloth](https://huggingface.co/unsloth) | Apache 2.0 | Yes |
 | LFM3 1.7B | [Liquid AI](https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF) | [LFM Open License 1.0](https://huggingface.co/LiquidAI/LFM3-1.7B/blob/main/LICENSE) | Only for companies with less than $10M in yearly revenue |
 | S1-mini | [Superwhisper](https://huggingface.co/superwhisper/s1-mini-GGUF), based on Qwen3 0.6B | [Apache 2.0, and its name stays "S1-mini" by "Superwhisper"](https://huggingface.co/superwhisper/s1-mini/blob/main/LICENSE) | Yes |
-| SpeakoFlow Mini | [SpeakoFlow](https://huggingface.co/SpeakoFlow/speakoflow-mini), based on Qwen3.5 0.8B | Apache 2.0 | Yes |
 | Quill (0.8B, 2B) | [Quobi](https://huggingface.co/Quobi/Quill), based on Qwen3.5 | Apache 2.0 | Yes |
 | FlowScribe 350M | [Abdullahu5mani](https://huggingface.co/Abdullahu5mani/FlowScribe-350M-GGUF), based on IBM Granite 4.0 H 350M | Apache 2.0 | Yes |
 | Mumble Cleanup | [amitashwini](https://huggingface.co/amitashwini/mumble-cleanup-2stage), with the data and prompt of [Mumble](https://huggingface.co/adikuma/mumble-cleanup), based on Qwen2.5 0.5B | Apache 2.0 | Yes |

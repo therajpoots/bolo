@@ -138,23 +138,27 @@ fails these checks, Bolo inserts your exact words and says why.
 | Qwen3.5 2B | 1.3 GB | 1.8 GB | every mode, Roman Urdu and English | |
 | Qwen3.5 0.8B | 533 MB | 0.9 GB | computers with little memory | more of its rewrites are turned away |
 | Qwen3.5 4B | 2.7 GB | 3.4 GB | translation and meeting notes | wants a GPU, or patience |
-| LFM3 1.7B | 1.1 GB | 1.6 GB | every mode, quick on the processor | less proven with Roman Urdu; free for companies under $10M a year |
+| LFM3 1.7B | 1.1 GB | 1.6 GB | every mode, quick on the processor | less careful with Roman Urdu ("Kal subah, Das baje"); free for companies under $10M a year |
 
 The models under *Cleanup only* were trained for one job: tidying up English dictation, including
-what you correct while you speak ("send it Friday, no, Thursday" becomes "Send it Thursday."). They are
-small and quick, and Bolo sends each the exact prompt it was trained with. But Roman Urdu only gets
-punctuation and capitals from them, *To English*, *Commit / PR note*, *Agent prompt* and *Edit
-selection* insert your words as you said them, and the assistant and meeting notes need one of the
-models above.
+what you correct while you speak. Bolo sends each the exact prompt it was trained with. They are small
+and quick, but *To English*, *Commit / PR note*, *Agent prompt* and *Edit selection* insert your words
+as you said them, the assistant and meeting notes need one of the models above, and in Roman Urdu they
+may only add punctuation and capitals where a sentence begins. Whatever else they change there, your
+words are inserted as you said them.
 
-| Model | Download | Memory | Good at | Keep in mind |
+What each made of the same two sentences in Bolo's test:
+
+| Model | Download | Memory | "so um i need to send the the report by friday no wait thursday" | Roman Urdu |
 |---|---|---|---|---|
-| S1-mini by Superwhisper | 484 MB | 1.2 GB | corrections, numbers, dates, email addresses; lays out emails | more memory than its size suggests |
-| SpeakoFlow Mini | 542 MB | 0.8 GB | applies your corrections, rarely touches what was right | expects fillers and numbers to be handled by rules first, so some stay |
-| Quill 0.8B | 529 MB | 0.8 GB | fillers, stutters and false starts, never rephrases | writes numbers as you said them |
-| Quill 2B | 1.3 GB | 1.6 GB | the same, with some light tidying | slower |
-| FlowScribe 350M | 366 MB | 0.6 GB | the smallest: corrections, spoken punctuation, your vocabulary, email and chat layout | the newest and least known |
-| Mumble Cleanup | 398 MB | 0.6 GB | fillers, repeats, false starts, times like 2:30 | trained mostly on made-up examples |
+| S1-mini by Superwhisper | 484 MB | 1.2 GB | I need to send the report by Thursday. | Title Case, so your words as said |
+| Quill 0.8B | 529 MB | 0.8 GB | So I need to send the report by Thursday. | punctuated |
+| Quill 2B | 1.3 GB | 1.6 GB | I need to send the report by Thursday. | punctuated as well as Qwen |
+| FlowScribe 350M | 366 MB | 0.6 GB | I need to send the report by Thursday. | punctuated |
+| Mumble Cleanup | 398 MB | 0.6 GB | I need to send the report by Friday, no wait. Thursday. | joined words, so your words as said |
+
+For comparison, Qwen3.5 2B wrote "So I need to send the report by Friday. No wait, Thursday.": in
+*Clean*, every word you say stays.
 
 ### Assistant
 
