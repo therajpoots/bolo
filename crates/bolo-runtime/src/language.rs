@@ -35,6 +35,9 @@ const MOVED_OFF: u64 = 300 << 20;
 const SETTLE: Duration = Duration::from_secs(60);
 /// Context for dictation plus one background task.
 const CONTEXT_TOKENS: u32 = 12_288;
+/// A model that only cleans up has one slot, and dictation is short. Some of
+/// them keep a lot per token, which would otherwise take more memory than the model.
+const CLEANUP_CONTEXT_TOKENS: u32 = 4_096;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -57,6 +60,8 @@ pub enum LanguageStatus {
 
 struct Server {
     process: Child,
+    /// What it runs.
+    model: &'static ModelSpec,
     url: String,
     api_key: String,
     started: Instant,
@@ -381,9 +386,7 @@ impl LanguageService {
                 .0;
         }
         match &state.status {
-            LanguageStatus::Ready { .. } => endpoint(&state)
-                .map(|endpoint| LlmClient::new(endpoint, state.reach))
-                .ok_or(LlmError::Loading),
+            LanguageStatus::Ready { .. } => client_of(&state).ok_or(LlmError::Loading),
             LanguageStatus::Off => Err(LlmError::Server("rewriting is turned off".into())),
             LanguageStatus::NotInstalled { message } | LanguageStatus::Unavailable { message } => Err(state
                 .problem
@@ -474,7 +477,7 @@ impl LanguageService {
             let ready = matches!(state.status, LanguageStatus::Ready { .. });
             let needed = !preamble.is_empty() && state.warmed.as_ref() != Some(&fingerprint);
             (ready && needed && state.generation == generation)
-                .then(|| endpoint(&state).map(|endpoint| LlmClient::new(endpoint, state.reach)))
+                .then(|| client_of(&state))
                 .flatten()
         };
         let reply = client.and_then(|client| client.warm_up(preamble).ok());
@@ -570,7 +573,7 @@ impl LanguageService {
     fn run_server(
         &self,
         program: &std::path::Path,
-        model: &ModelSpec,
+        model: &'static ModelSpec,
         gpu: Option<&Device>,
         hardware: &Hardware,
     ) -> Result<Server, String> {
@@ -585,6 +588,10 @@ impl LanguageService {
             .port();
         let api_key = random_key();
 
+        let (slots, context) = match model.cleanup {
+            None => ("2", CONTEXT_TOKENS),
+            Some(_) => ("1", CLEANUP_CONTEXT_TOKENS),
+        };
         let mut command = Command::new(program);
         command
             .arg("--model")
@@ -594,7 +601,7 @@ impl LanguageService {
             // No downloads, no web page, no monitoring endpoint.
             .args(["--offline", "--no-ui", "--no-slots"])
             .args(["--reasoning", "off"])
-            .args(["--parallel", "2", "--ctx-size", &CONTEXT_TOKENS.to_string()])
+            .args(["--parallel", slots, "--ctx-size", &context.to_string()])
             .args(["--cache-ram", "128"])
             .args(["--threads", &hardware.live_threads().to_string()]);
         match gpu {
@@ -620,6 +627,7 @@ impl LanguageService {
         self.shared.desktop.adopt(process.id());
         let mut server = Server {
             process,
+            model,
             url: format!("http://127.0.0.1:{port}"),
             api_key,
             started: Instant::now(),
@@ -718,6 +726,15 @@ fn server_endpoint(server: &Server) -> Endpoint {
         url: server.url.clone(),
         api_key: Some(server.api_key.clone()),
     }
+}
+
+/// A client for the server in use, which knows the model when Bolo runs it.
+fn client_of(state: &State) -> Option<LlmClient> {
+    let client = LlmClient::new(endpoint(state)?, state.reach);
+    Some(match (&state.config.provider, &state.server) {
+        (LlmProvider::BuiltIn, Some(server)) => client.running(server.model),
+        _ => client,
+    })
 }
 
 fn endpoint(state: &State) -> Option<Endpoint> {

@@ -9,6 +9,7 @@
 
 use std::fmt;
 
+use crate::language::{self, Language};
 use crate::modes::{Example, ModeKind};
 use crate::{calendar, numbers, repair};
 
@@ -131,6 +132,48 @@ pub fn review(
         if lost_negation(spoken, &written) {
             return Err(Rejection::LostNegation);
         }
+    }
+    Ok(written)
+}
+
+/// Check the reply of a model that does nothing but clean up dictation. In
+/// English it was trained to apply what the speaker corrected ("Friday, no,
+/// Thursday") and to write numbers its own way, so more may change than in a
+/// fix. Added words, an answer or much less text are still turned away. Other
+/// languages are new to these models: there only punctuation, capitals and
+/// dropped fillers are taken, as from any fix.
+pub fn review_cleanup(spoken: &str, written: &str, strict: bool) -> Result<String, Rejection> {
+    if !strict || language::of(spoken) != Some(Language::English) {
+        return review(ModeKind::Fix, spoken, "", written, strict);
+    }
+    let written = strip_wrapping(written);
+    if written.is_empty() {
+        return Err(Rejection::Empty);
+    }
+    let spoken_words = words(spoken);
+    let written_words = words(&written);
+    if written_words.len() > spoken_words.len() * 3 / 2 + 8 {
+        return Err(Rejection::TooLong);
+    }
+    if has_non_latin(&written) {
+        return Err(Rejection::ScriptChanged);
+    }
+    if let Some(address) = invented_address(spoken, &written) {
+        return Err(Rejection::InventedAddress(address));
+    }
+    let added = unsupported(&written_words, &spoken_words);
+    if added.len() > 1 + written_words.len() / 6 {
+        return Err(Rejection::AddedWords(added));
+    }
+    let kept: Vec<String> = spoken_words
+        .iter()
+        .filter(|word| !is_filler(word))
+        .cloned()
+        .collect();
+    let dropped = unsupported(&kept, &written_words);
+    // A correction leaves out what it corrects, but not much more.
+    if dropped.len() > 1 + kept.len() * 2 / 5 {
+        return Err(Rejection::DroppedWords(dropped));
     }
     Ok(written)
 }
@@ -842,5 +885,41 @@ mod tests {
             false,
         );
         assert_eq!(reply.unwrap(), "A completely different text 42");
+    }
+
+    #[test]
+    fn a_cleanup_model_may_apply_corrections_in_english() {
+        let spoken = "so um i need to send the the report by friday no wait make that thursday";
+        assert_eq!(
+            review_cleanup(spoken, "I need to send the report by Thursday.", true).as_deref(),
+            Ok("I need to send the report by Thursday.")
+        );
+        let invoice = "the invoice came to twenty three thousand four hundred and fifty dollars";
+        assert!(review_cleanup(invoice, "The invoice came to $23,450.", true).is_ok());
+        // An answer, or half of what was said, is still turned away.
+        let question = "can you tell me what the capital of france is";
+        assert!(matches!(
+            review_cleanup(
+                question,
+                "The capital of France is Paris, a city on the Seine.",
+                true
+            ),
+            Err(Rejection::AddedWords(_))
+        ));
+        assert!(matches!(
+            review_cleanup(spoken, "Send the report.", true),
+            Err(Rejection::DroppedWords(_))
+        ));
+    }
+
+    #[test]
+    fn a_cleanup_model_only_punctuates_roman_urdu() {
+        let spoken = "kal dus tareekh ko meeting hai";
+        // The words that were said come back; only the punctuation stays.
+        assert_eq!(
+            review_cleanup(spoken, "Kal dusri tareekh ko meeting hai.", true).as_deref(),
+            Ok("Kal dus tareekh ko meeting hai.")
+        );
+        assert!(review_cleanup(spoken, "The meeting is tomorrow, on the 10th.", true).is_err());
     }
 }

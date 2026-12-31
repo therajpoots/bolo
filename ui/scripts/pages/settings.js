@@ -2,6 +2,7 @@ import { call } from "../bridge.js";
 import { designChoice } from "../designs.js";
 import { button, confirmAction, fill, h, megabytes, row, segmented, select, toast, toggle, when } from "../dom.js";
 import { LANGUAGES } from "../languages.js";
+import { markdown } from "../markdown.js";
 import { createMeter } from "../meter.js";
 import { shortcutButton } from "../shortcut.js";
 import { restartAsAdministrator, saveConfig, state, watch } from "../store.js";
@@ -610,28 +611,42 @@ const PAGES = {
 
   about(container, open) {
     const version = h("div", {});
-    const stop = page((config, { quietly }) => [
+    const news = h("div", {});
+    const stop = page((config, { quietly, redraw }) => [
       rows(
         version,
         state.update.supported &&
           row(
             "Look for new versions",
-            "Every half hour Bolo asks GitHub, gets a new version ready and shows you what is new. Nothing is installed unless you say so.",
-            toggle("Look for new versions", config.updates.automatic, quietly("updates.automatic")),
+            "Every half hour Bolo asks GitHub and gets a new version ready.",
+            toggle("Look for new versions", config.updates.automatic, redraw("updates.automatic")),
+          ),
+        state.update.supported &&
+          config.updates.automatic &&
+          row(
+            "Install them by themselves",
+            "When you have not touched the computer for two minutes and Bolo is not busy, it installs the new version and then shows what is new. Off: Bolo asks first.",
+            toggle("Install them by themselves", config.updates.install_by_itself, quietly("updates.install_by_itself")),
           ),
         row("Your data", state.data_folder, button("Open folder", () => call("open_data_folder"))),
       ),
+      news,
     ])(container, open);
 
     function draw() {
       const { state: step, release, looked_ms: looked, share, message, supported } = state.update;
       const busy = ["looking", "fetching", "installing"].includes(step);
+      const byItself = state.config.updates.automatic && state.config.updates.install_by_itself;
       const text = {
         idle: looked > 0 ? `Last looked: ${when(looked)}.` : "Bolo has not looked for a newer one yet.",
         looking: "Asking GitHub…",
         newest: `This is the newest version. Last looked: ${when(looked)}.`,
         fetching: release && `Downloading version ${release.version}, ${Math.round((share ?? 0) * 100)}\u00a0% of ${megabytes(release.bytes)}.`,
-        ready: release && `Version ${release.version} is ready to be installed.`,
+        ready:
+          release &&
+          (byItself
+            ? `Version ${release.version} is ready. It installs itself the next time you take a break.`
+            : `Version ${release.version} is ready to be installed.`),
         installing: "Installing. Bolo closes and comes back by itself.",
         failed: message,
       }[step];
@@ -647,6 +662,26 @@ const PAGES = {
         ),
       );
     }
+
+    // Bolo carries the notes of every version with it, so they need no internet.
+    call("release_notes").then((everything) => {
+      fill(
+        news,
+        h("h2", { class: "group" }, "What is new"),
+        h(
+          "section",
+          { class: "rows news" },
+          everything.map((entry, index) =>
+            h(
+              "details",
+              { class: "fold news-version", open: index === 0 },
+              h("summary", {}, h("h3", {}, `Bolo ${entry.version}`), entry.version === state.version && h("span", { class: "tag" }, "This one")),
+              h("div", { class: "news-text" }, markdown(entry.text)),
+            ),
+          ),
+        ),
+      );
+    });
     draw();
     const unwatch = watch("update", draw);
     return () => {

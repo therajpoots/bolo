@@ -5,9 +5,14 @@ import { button, confirmAction, fill, h, iconButton, megabytes, toast } from "..
 import { saveConfig, state, watch } from "../store.js";
 
 const GROUPS = [
-  ["speech", "Speech", "Turns your voice into words. One is used at a time."],
-  ["language", "Language", "Fixes and rewrites the words. Optional."],
-  ["speakers", "Voices", "Tells people in a meeting apart. Optional."],
+  ["Speech", "Turns your voice into words. One is used at a time.", (model) => model.role === "speech"],
+  ["Language", "Fixes and rewrites the words. Optional.", (model) => model.role === "language" && !model.cleanup],
+  [
+    "Cleanup only",
+    "Made for one job: tidying up English dictation, with your own corrections applied. Small and quick, but Roman Urdu only gets punctuation, nothing is translated or written anew, and the assistant and meeting notes need a model from above.",
+    (model) => model.role === "language" && Boolean(model.cleanup),
+  ],
+  ["Voices", "Tells people in a meeting apart. Optional.", (model) => model.role === "speakers"],
 ];
 
 export function renderModels(container) {
@@ -71,14 +76,14 @@ export function renderModels(container) {
   function draw() {
     fill(
       container,
-      GROUPS.map(([role, title, text]) => [
+      GROUPS.map(([title, text, belongs]) => [
         h("h2", { class: "group" }, title),
         h("p", { class: "quiet" }, text),
         h(
           "section",
           { class: "rows" },
           state.models
-            .filter((model) => model.role === role)
+            .filter(belongs)
             // What is here already comes first.
             .sort((a, b) => b.installed - a.installed)
             .map((model) =>

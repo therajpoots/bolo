@@ -614,7 +614,12 @@
       "properties": {
         "automatic": {
           "default": true,
-          "description": "Look for a new version of Bolo on GitHub once a day, download it and ask\nwhether to install it. Nothing is ever installed without asking.",
+          "description": "Look for a new version of Bolo on GitHub every half hour and download it.",
+          "type": "boolean"
+        },
+        "install_by_itself": {
+          "default": true,
+          "description": "Install a downloaded version when nobody has used the computer for two\nminutes and Bolo has no work in hand, then show what is new. Off: ask\nfirst.",
           "type": "boolean"
         }
       },
@@ -960,7 +965,8 @@
     "updates": {
       "$ref": "#/$defs/UpdateConfig",
       "default": {
-        "automatic": true
+        "automatic": true,
+        "install_by_itself": true
       }
     },
     "version": {

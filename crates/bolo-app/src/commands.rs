@@ -14,6 +14,7 @@ use bolo_core::export::{self, Format};
 use bolo_core::hardware::{self, Hardware, Recommendation};
 use bolo_core::history::{Entry, EntryKind, Statistics, TimedText};
 use bolo_core::modes::{self, Mode, ModeKind};
+use bolo_core::news::{self, News};
 use bolo_core::rewrite::{self, Outcome};
 use bolo_core::talk::Overview;
 use bolo_core::{notes, prompt, Config};
@@ -100,6 +101,9 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         show_update,
         reveal_update,
         answer_update,
+        release_notes,
+        show_news,
+        close_news,
         open_release,
         window_action,
     ]
@@ -729,6 +733,22 @@ fn reveal_update(state: App) {
 #[tauri::command(async)]
 fn answer_update(state: App, answer: UpdateAnswer) -> Answer<()> {
     updates::answer(&state, answer)
+}
+
+/// What is new in every version, from the notes Bolo carries with it.
+#[tauri::command]
+fn release_notes() -> Vec<News> {
+    news::all()
+}
+
+#[tauri::command(async)]
+fn show_news(state: App) {
+    windows::show_news(&state, true);
+}
+
+#[tauri::command(async)]
+fn close_news(state: App) {
+    windows::close_update(&state.app);
 }
 
 /// The page of the new version on GitHub, in the user's browser.

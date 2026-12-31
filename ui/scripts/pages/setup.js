@@ -9,7 +9,9 @@ import { saveConfig, state, watch } from "../store.js";
 export function firstRun(container, head, onReady) {
   const model = (id) => state.models.find((candidate) => candidate.id === id);
   const speechModels = () => state.models.filter((candidate) => candidate.role === "speech" && isAllowed(candidate));
-  const languageModels = () => state.models.filter((candidate) => candidate.role === "language" && isAllowed(candidate));
+  // Models that only clean up English are offered later, under Models.
+  const languageModels = () =>
+    state.models.filter((candidate) => candidate.role === "language" && !candidate.cleanup && isAllowed(candidate));
   const isAllowed = (candidate) => !forWork || candidate.commercial_use;
 
   let forWork = false;

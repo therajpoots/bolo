@@ -194,18 +194,47 @@ pub fn is_main_visible(app: &AppHandle) -> bool {
         .is_some_and(|window| window.is_visible().unwrap_or(false))
 }
 
+/// The question whether to install a new version.
+const OFFER_TITLE: &str = "New version of Bolo";
+/// What is new in the version that runs.
+const NEWS_TITLE: &str = "What is new in Bolo";
+
 /// Ask whether to install a new version, in the corner where Windows shows its
 /// notifications. Unless the user is waiting for it, the window leaves the
 /// keyboard to whatever is in front.
 pub fn show_update(state: &Arc<AppState>, is_awaited: bool) {
+    show_card(state, "update.html", OFFER_TITLE, is_awaited);
+}
+
+/// What is new in this version, in the same corner. Bolo has the notes with it,
+/// so this needs no internet. After an update, the card says so.
+pub fn show_news(state: &Arc<AppState>, is_awaited: bool) {
+    let page = if is_awaited {
+        "news.html"
+    } else {
+        "news.html?installed"
+    };
+    show_card(state, page, NEWS_TITLE, is_awaited);
+}
+
+/// Somebody is deciding whether to install a new version.
+pub fn is_offer_open(app: &AppHandle) -> bool {
+    app.get_webview_window(UPDATE)
+        .is_some_and(|window| window.title().is_ok_and(|title| title == OFFER_TITLE))
+}
+
+fn show_card(state: &Arc<AppState>, page: &str, title: &str, is_awaited: bool) {
     state.updates.is_awaited.store(is_awaited, Ordering::SeqCst);
-    if state.app.get_webview_window(UPDATE).is_some() {
-        reveal_update(state);
+    if let Some(window) = state.app.get_webview_window(UPDATE) {
+        // The other card waits until this one is closed.
+        if window.title().is_ok_and(|shown| shown == title) {
+            reveal_update(state);
+        }
         return;
     }
     let interface = state.interface();
-    let result = WebviewWindowBuilder::new(&state.app, UPDATE, WebviewUrl::App("update.html".into()))
-        .title("New version of Bolo")
+    let result = WebviewWindowBuilder::new(&state.app, UPDATE, WebviewUrl::App(page.into()))
+        .title(title)
         .inner_size(UPDATE_SIZE.0, UPDATE_SIZE.1)
         .resizable(false)
         .maximizable(false)
@@ -223,13 +252,15 @@ pub fn show_update(state: &Arc<AppState>, is_awaited: bool) {
         return;
     };
     let _ = window.set_background_color(Some(plain_colour(&window)));
-    let weak = Arc::downgrade(state);
-    window.on_window_event(move |event| {
-        // Alt+F4 is an answer too.
-        if let (WindowEvent::CloseRequested { .. }, Some(state)) = (event, weak.upgrade()) {
-            updates::postpone(&state);
-        }
-    });
+    if title == OFFER_TITLE {
+        let weak = Arc::downgrade(state);
+        window.on_window_event(move |event| {
+            // Alt+F4 is an answer too.
+            if let (WindowEvent::CloseRequested { .. }, Some(state)) = (event, weak.upgrade()) {
+                updates::postpone(&state);
+            }
+        });
+    }
     if let Some(monitor) = current_monitor(&window, state) {
         let area = monitor.work_area();
         let scale = monitor.scale_factor();

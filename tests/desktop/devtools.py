@@ -89,17 +89,21 @@ class Page:
         return base64.b64decode(self.call("Page.captureScreenshot", format="png")["data"])
 
 
+def pages():
+    """Every window there is now."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json", timeout=3) as answer:
+            return [page for page in json.load(answer) if page["type"] == "page"]
+    except OSError:
+        return []
+
+
 def find_page(title, seconds=60):
     """The window with this title, as soon as it is there."""
     end = time.monotonic() + seconds
     while time.monotonic() < end:
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json", timeout=3) as answer:
-                pages = json.load(answer)
-        except OSError:
-            pages = []
-        for page in pages:
-            if page["type"] == "page" and page["title"] == title:
+        for page in pages():
+            if page["title"] == title:
                 return Page(page["webSocketDebuggerUrl"])
         time.sleep(0.5)
     raise TimeoutError(f"There is no window called {title}.")

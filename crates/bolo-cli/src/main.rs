@@ -15,7 +15,7 @@ use bolo_core::export::{self, Format};
 use bolo_core::hardware::Hardware;
 use bolo_core::history::History;
 use bolo_core::update::{self, Packaging};
-use bolo_core::{gguf_check, prompt, rewrite, Config, Paths};
+use bolo_core::{gguf_check, news, prompt, rewrite, Config, Paths};
 use bolo_platform::{package, Desktop};
 use bolo_runtime::assistant::decide;
 use bolo_runtime::batch::{Batch, Control};
@@ -114,6 +114,12 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// What is new in this version, or in every one. Needs no internet.
+    News {
+        /// Every version, the newest first.
+        #[arg(long)]
+        all: bool,
+    },
     /// Print the JSON Schema of the settings file.
     Schema {
         /// Write it to a file instead.
@@ -167,6 +173,7 @@ fn main() {
         Command::Assist { text } => assist(&paths, &text.join(" ")),
         Command::Smoke { tests, audio } => smoke::run(&paths, &tests, audio),
         Command::Update { check, yes } => update_bolo(&paths, check, yes),
+        Command::News { all } => print_news(all),
         Command::Schema { out } => schema(out),
     };
     if let Err(error) = result {
@@ -185,6 +192,21 @@ pub fn detect(paths: &Paths, launcher: &Launcher) -> Hardware {
 
 fn megabytes(bytes: u64) -> String {
     format!("{:.0} MB", bytes as f64 / 1e6)
+}
+
+fn print_news(all: bool) -> Result<()> {
+    let version = env!("CARGO_PKG_VERSION");
+    let shown: Vec<_> = news::all()
+        .into_iter()
+        .filter(|news| all || news.version == version)
+        .collect();
+    if shown.is_empty() {
+        bail!("Nothing is written about version {version}.");
+    }
+    for news in shown {
+        println!("Bolo {}\n\n{}\n", news.version, news.text);
+    }
+    Ok(())
 }
 
 fn schema(out: Option<PathBuf>) -> Result<()> {

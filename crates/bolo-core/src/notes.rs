@@ -163,6 +163,7 @@ pub fn write(
     model: &LlmClient,
     mut progress: impl FnMut(f32),
 ) -> Result<String, LlmError> {
+    model.general_needed()?;
     let name = if me == ME { HOST } else { me };
     let turns = turns(segments, name);
     let said = joined(&turns);
@@ -716,6 +717,14 @@ mod tests {
         });
         let url = serve("200 OK", body.to_string(), Duration::ZERO);
         LlmClient::new(Endpoint::LlamaCpp { url, api_key: None }, Reach::Loopback)
+    }
+
+    #[test]
+    fn a_model_that_only_cleans_up_writes_no_notes() {
+        let model = model_saying("## Summary").running(crate::catalog::find("quill-0.8b").unwrap());
+        let segments = [segment(ME, "agli meeting saumwar ko das baje hogi")];
+        let problem = write(&segments, MEETING_NOTES_PROMPT, ME, &model, |_| {}).unwrap_err();
+        assert!(matches!(problem, LlmError::OnlyCleansUp(_)), "{problem}");
     }
 
     #[test]

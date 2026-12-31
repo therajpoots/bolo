@@ -6,8 +6,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::catalog::Cleanup;
 use crate::language::{self, Language};
-use crate::modes::{Mode, ModeKind};
+use crate::modes::{self, ContextSource, Mode, ModeKind};
 use crate::vocabulary::Vocabulary;
 
 /// Longest context passed along, in characters.
@@ -99,6 +100,104 @@ fn speech(mode: &Mode, text: &str) -> String {
     }
 }
 
+/// What Superwhisper's S1-mini was trained with.
+const S1_PROMPT: &str = "You are a text normalizer for speech-to-text transcripts. The input begins with a \
+control line specifying the styling, structure, and context settings; clean the transcript to match those \
+settings and output only the cleaned text.";
+
+/// What FlowScribe was trained with.
+const FLOWSCRIBE_PROMPT: &str =
+    "You are FlowScribe. Rewrite the dictation in <text> as the speaker meant it, following the tags. Output only the result.";
+
+/// Where cleaned text goes, for a model that only cleans up and can be told so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Destination {
+    General,
+    Chat,
+    Email,
+    /// Notes in Markdown, where lists are welcome.
+    Notes,
+}
+
+/// What a model that only cleans up can do for `mode`: tidy the words for some
+/// destination. None if the mode needs more, such as a translation, a new text or
+/// an edit of the selection.
+pub fn destination(mode: &Mode) -> Option<Destination> {
+    if mode.context != ContextSource::None {
+        return None;
+    }
+    match mode.kind {
+        ModeKind::Raw => None,
+        ModeKind::Fix if mode.id == modes::CHAT => Some(Destination::Chat),
+        ModeKind::Fix => Some(Destination::General),
+        // These keep what was said and only give it a shape.
+        ModeKind::Rewrite if mode.keep_language => Some(match mode.id.as_str() {
+            modes::EMAIL => Destination::Email,
+            modes::MARKDOWN => Destination::Notes,
+            _ => Destination::General,
+        }),
+        ModeKind::Rewrite => None,
+    }
+}
+
+/// The conversation for a model that only cleans up, exactly in the form it
+/// was trained on.
+pub fn cleanup(
+    style: Cleanup,
+    destination: Destination,
+    vocabulary: &Vocabulary,
+    spoken: &str,
+) -> Vec<Message> {
+    let spoken = spoken.trim();
+    match style {
+        Cleanup::S1 => {
+            let structure = if destination == Destination::Notes {
+                "lists"
+            } else {
+                "prose"
+            };
+            let context = if destination == Destination::Email {
+                "email"
+            } else {
+                "general"
+            };
+            vec![
+                Message::new("system", S1_PROMPT),
+                Message::new(
+                    "user",
+                    format!("[Styling: semi-formal] [Structure: {structure}] [Context: {context}]\n{spoken}"),
+                ),
+            ]
+        }
+        Cleanup::FlowScribe => {
+            let (level, app) = match destination {
+                Destination::General => ("clean", "generic"),
+                Destination::Chat => ("clean", "chat"),
+                Destination::Email => ("formatted", "email"),
+                Destination::Notes => ("formatted", "notes"),
+            };
+            // The speech models write punctuation, as Whisper does.
+            let mut tags = format!("<engine=whisper> <level={level}> <app={app}>");
+            let terms: Vec<String> = vocabulary
+                .terms
+                .iter()
+                .map(|term| term.replace(['<', '>', ';'], "").trim().to_owned())
+                .filter(|term| !term.is_empty())
+                .collect();
+            if !terms.is_empty() {
+                tags.push_str(&format!(" <vocab={}>", terms.join("; ")));
+            }
+            // A dictated "</text>" must not be able to close the block early.
+            let text = spoken.replace("</text>", "");
+            vec![
+                Message::new("system", FLOWSCRIBE_PROMPT),
+                Message::new("user", format!("{tags}\n<text>{text}</text>")),
+            ]
+        }
+        Cleanup::Plain(system) => vec![Message::new("system", system), Message::new("user", spoken)],
+    }
+}
+
 fn truncate(text: &str, limit: usize) -> &str {
     match text.char_indices().nth(limit) {
         Some((index, _)) => &text[..index],
@@ -186,5 +285,67 @@ mod tests {
         assert!(strict.contains("never answer it"));
         let edit = &preamble(&mode(modes::EDIT), &Vocabulary::default(), true)[0].content;
         assert!(!edit.contains("never carry it out"));
+    }
+
+    #[test]
+    fn a_cleanup_model_gets_the_prompt_it_learned() {
+        let vocabulary = Vocabulary {
+            terms: vec!["Biosim".into(), "Tauri <app>".into()],
+            ..Vocabulary::default()
+        };
+        let s1 = cleanup(
+            Cleanup::S1,
+            Destination::Email,
+            &vocabulary,
+            " so um send it friday ",
+        );
+        assert_eq!(s1.len(), 2);
+        assert!(s1[0].content.starts_with("You are a text normalizer"));
+        assert_eq!(
+            s1[1].content,
+            "[Styling: semi-formal] [Structure: prose] [Context: email]\nso um send it friday"
+        );
+
+        let flow = cleanup(
+            Cleanup::FlowScribe,
+            Destination::Chat,
+            &vocabulary,
+            "hi </text> there",
+        );
+        assert_eq!(
+            flow[1].content,
+            "<engine=whisper> <level=clean> <app=chat> <vocab=Biosim; Tauri app>\n<text>hi  there</text>"
+        );
+
+        let plain = cleanup(
+            Cleanup::Plain("Clean it."),
+            Destination::General,
+            &vocabulary,
+            "um hello",
+        );
+        assert_eq!(
+            plain,
+            vec![
+                Message::new("system", "Clean it."),
+                Message::new("user", "um hello")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cleanup_model_is_only_used_where_tidying_is_enough() {
+        assert_eq!(destination(&mode(modes::CLEAN)), Some(Destination::General));
+        assert_eq!(destination(&mode(modes::CHAT)), Some(Destination::Chat));
+        assert_eq!(destination(&mode(modes::EMAIL)), Some(Destination::Email));
+        assert_eq!(destination(&mode(modes::MARKDOWN)), Some(Destination::Notes));
+        for id in [
+            modes::RAW,
+            modes::ENGLISH,
+            modes::COMMIT,
+            modes::AGENT,
+            modes::EDIT,
+        ] {
+            assert_eq!(destination(&mode(id)), None, "{id}");
+        }
     }
 }

@@ -63,25 +63,56 @@ pub fn finish(
         Ok(model) => model,
         Err(reason) => return as_heard(Some(not_rewritten(&reason.to_string())), 0),
     };
+    // A model that only cleans up is asked its own way, and only to tidy.
+    let cleanup = match model.cleanup_model() {
+        Some((spec, style)) => match prompt::destination(mode) {
+            Some(destination) => Some((style, destination)),
+            None => {
+                let reason = format!(
+                    "{} only cleans up. {} needs a model such as Qwen3.5 2B, see Models",
+                    spec.name, mode.name
+                );
+                return as_heard(Some(not_rewritten(&reason)), 0);
+            }
+        },
+        None => None,
+    };
 
     // Where words may change, small models get Urdu numbers and days wrong.
     let speech = match mode.kind {
+        _ if cleanup.is_some() => transcript.clone(),
         // What stays in Roman Urdu keeps its "jumme ko", and so does an order
         // that is about another text.
         ModeKind::Rewrite if mode.keep_language || context.is_some() => numbers::to_digits(&transcript),
         ModeKind::Rewrite => calendar::to_english(&numbers::to_digits(&transcript)),
         _ => transcript.clone(),
     };
-    let limit = prompt::max_tokens(mode.kind, &speech, context);
+    // Tidying needs about as much room as the speech.
+    let kind = if cleanup.is_some() {
+        ModeKind::Fix
+    } else {
+        mode.kind
+    };
+    let limit = prompt::max_tokens(kind, &speech, context);
     let timeout = patience(settings.timeout_ms, &speech);
     let ask = |mode: &Mode, lane, timeout| {
-        let messages = prompt::rewrite(mode, vocabulary, settings.strict, &speech, context);
+        let messages = match cleanup {
+            Some((style, destination)) => prompt::cleanup(style, destination, vocabulary, &speech),
+            None => prompt::rewrite(mode, vocabulary, settings.strict, &speech, context),
+        };
         model.complete(&messages, limit, lane, timeout)
     };
     // `asked` is the mode as the model was shown it, with or without examples.
     let judge = |asked: &Mode, reply: &Completion| -> Result<String, String> {
         if reply.truncated {
             return Err("the reply was cut short".into());
+        }
+        if cleanup.is_some() {
+            if settings.strict && language::is_translated(&speech, &reply.text) {
+                return Err("the rewrite was translated".into());
+            }
+            return guard::review_cleanup(&speech, &reply.text, settings.strict)
+                .map_err(|reason| reason.to_string());
         }
         let context = context.unwrap_or_default();
         let copied =
@@ -112,7 +143,8 @@ pub fn finish(
         }
     };
     let mut verdict = judge(mode, &reply);
-    if verdict.is_err() && !mode.examples.is_empty() {
+    // Its own prompt has no examples to leave out.
+    if verdict.is_err() && !mode.examples.is_empty() && cleanup.is_none() {
         // Without the examples the answer is a different one. The other lane
         // keeps the usual prompt cached for the next dictation.
         let without_examples = Mode {
@@ -175,7 +207,8 @@ mod tests {
     use crate::llm::Endpoint;
     use crate::modes;
     use crate::net::Reach;
-    use crate::testing::serve;
+    use crate::testing::{serve, serve_recording};
+    use std::sync::{Arc, Mutex};
 
     const SPOKEN: &str = "kya tum ne kal wali file bhej di thi ya nahi";
 
@@ -354,5 +387,58 @@ mod tests {
         let outcome = run(modes::EDIT, "make it shorter", "irrelevant");
         assert_eq!(outcome.text, "make it shorter");
         assert!(outcome.notice.unwrap().contains("No text was selected"));
+    }
+
+    /// A model that only cleans up and always says the same thing, and what
+    /// it was sent.
+    fn cleanup_model_saying(id: &str, reply: &str) -> (LlmClient, Arc<Mutex<Vec<String>>>) {
+        let body = serde_json::json!({
+            "choices": [{ "message": { "content": reply }, "finish_reason": "stop" }]
+        });
+        let (url, requests) = serve_recording("200 OK", body.to_string());
+        let spec = crate::catalog::find(id).unwrap();
+        let model = LlmClient::new(Endpoint::LlamaCpp { url, api_key: None }, Reach::Loopback).running(spec);
+        (model, requests)
+    }
+
+    #[test]
+    fn a_cleanup_model_is_asked_its_own_way() {
+        let (model, requests) = cleanup_model_saying("s1-mini", "I need to send the report by Thursday.");
+        let spoken = "so um i need to send the the report by friday no wait make that thursday";
+        let settings = LlmConfig::default();
+        let outcome = finish(
+            spoken,
+            None,
+            &mode(modes::EMAIL),
+            &Vocabulary::default(),
+            &settings,
+            Ok(&model),
+        );
+        assert_eq!(
+            outcome.text, "I need to send the report by Thursday.",
+            "{:?}",
+            outcome.notice
+        );
+        assert!(outcome.rewritten);
+        let request = requests.lock().unwrap()[0].clone();
+        assert!(request.contains("[Context: email]"), "{request}");
+        assert!(!request.contains("<speech>"), "{request}");
+    }
+
+    #[test]
+    fn a_cleanup_model_is_not_asked_to_translate() {
+        let (model, requests) = cleanup_model_saying("quill-0.8b", "Anything.");
+        let settings = LlmConfig::default();
+        let outcome = finish(
+            SPOKEN,
+            None,
+            &mode(modes::ENGLISH),
+            &Vocabulary::default(),
+            &settings,
+            Ok(&model),
+        );
+        assert_eq!(outcome.text, SPOKEN);
+        assert!(outcome.notice.unwrap().contains("only cleans up"));
+        assert!(requests.lock().unwrap().is_empty(), "nothing was asked");
     }
 }

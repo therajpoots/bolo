@@ -28,7 +28,10 @@ use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ,
     RRF_RT_REG_SZ,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT};
+use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetLastInputInfo, LASTINPUTINFO, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
+};
 use windows::Win32::UI::Shell::{
     ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems, SHQueryUserNotificationState, ShellExecuteW,
     QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -266,6 +269,22 @@ impl Desktop for WindowsDesktop {
             ]
             .contains(&state)
         })
+    }
+
+    fn idle_time(&self) -> Option<std::time::Duration> {
+        let mut last = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        // SAFETY: `last` says how large it is and outlives the call.
+        unsafe {
+            if !GetLastInputInfo(&mut last).as_bool() {
+                return None;
+            }
+            // Both count milliseconds since the start and wrap after 49 days.
+            let idle = GetTickCount().wrapping_sub(last.dwTime);
+            Some(std::time::Duration::from_millis(u64::from(idle)))
+        }
     }
 
     fn set_start_with_system(&self, enabled: bool) -> Result<()> {

@@ -1,5 +1,6 @@
-//! New versions of Bolo: looks for them every half hour, gets them ready, and asks
-//! before one is installed.
+//! New versions of Bolo: looks for them every half hour and gets them ready. A
+//! new version installs itself when nobody is using the computer, and then shows
+//! what is new; or, if the user wants that, Bolo asks first.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 
 use crate::state::{lock, AppState, Errand};
-use crate::{overlay, tray, windows};
+use crate::{tray, windows};
 
 /// The new version is started with this, so that it can say it is there.
 pub const UPDATED: &str = "--updated";
@@ -27,6 +28,11 @@ const LOOK_EVERY_MS: u64 = 30 * MINUTE_MS;
 /// unless the last look is more recent than this.
 const LOOK_AGAIN_MS: u64 = 10 * MINUTE_MS;
 const DAY_MS: u64 = 24 * 60 * MINUTE_MS;
+/// Nobody has used the keyboard or the mouse for this long: a moment to install.
+const AWAY: Duration = Duration::from_secs(2 * 60);
+/// Somebody who never pauses gets the new version at the first moment without
+/// work after this.
+const WAIT_AT_MOST_MS: u64 = 3 * 60 * MINUTE_MS;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -52,6 +58,8 @@ struct Found {
     step: Step,
     release: Option<Release>,
     package: PathBuf,
+    /// When it was ready to be installed.
+    ready_ms: u64,
 }
 
 #[derive(Default)]
@@ -64,6 +72,10 @@ pub struct Updates {
     pub is_awaited: AtomicBool,
     /// Somebody is there who would like to know.
     is_welcome: AtomicBool,
+    /// This version was just installed, and has not said what is new yet.
+    has_news: AtomicBool,
+    /// Installing by itself failed once. Then the user is asked instead.
+    install_failed: AtomicBool,
 }
 
 impl Updates {
@@ -129,7 +141,12 @@ pub fn watch(state: &Arc<AppState>) {
             let Some(state) = weak.upgrade() else {
                 return;
             };
-            if !state.config().updates.automatic {
+            if state.updates.has_news.load(Ordering::SeqCst) && may_show(&state) {
+                state.updates.has_news.store(false, Ordering::SeqCst);
+                windows::show_news(&state, false);
+            }
+            let settings = state.config().updates;
+            if !settings.automatic {
                 continue;
             }
             let now = update::now_ms();
@@ -143,15 +160,42 @@ pub fn watch(state: &Arc<AppState>) {
                 };
                 next_look_ms = now + pause;
             }
-            let is_wanted = state
-                .updates
-                .ready()
-                .is_some_and(|version| state.memory().may_ask(&version, now));
-            if is_wanted && state.unfinished_work().is_none() && state.desktop.may_interrupt() {
+            let Some(version) = state.updates.ready() else {
+                continue;
+            };
+            let memory = state.memory();
+            if memory.skipped.as_deref() == Some(version.as_str()) {
+                continue;
+            }
+            if settings.install_by_itself && !state.updates.install_failed.load(Ordering::SeqCst) {
+                if is_moment_to_install(&state, now) && install(&state).is_err() {
+                    // Asking shows what went wrong, and lets the user try again.
+                    state.updates.install_failed.store(true, Ordering::SeqCst);
+                    windows::show_update(&state, false);
+                }
+            } else if memory.may_ask(&version, now) && state.unfinished_work().is_none() && may_show(&state) {
                 windows::show_update(&state, false);
             }
         }
     });
+}
+
+/// A window that nobody asked for may appear.
+fn may_show(state: &AppState) -> bool {
+    !state.dictating.load(Ordering::SeqCst) && state.desktop.may_interrupt()
+}
+
+/// Bolo has no work in hand, nobody is deciding about the new version, and
+/// nobody uses the computer.
+fn is_moment_to_install(state: &AppState, now_ms: u64) -> bool {
+    let waited_ms = now_ms.saturating_sub(lock(&state.updates.found).ready_ms);
+    state.unfinished_work().is_none()
+        && !windows::is_offer_open(&state.app)
+        && is_quiet(state.desktop.idle_time(), waited_ms)
+}
+
+fn is_quiet(idle: Option<Duration>, waited_ms: u64) -> bool {
+    idle.is_some_and(|idle| idle >= AWAY) || waited_ms >= WAIT_AT_MOST_MS
 }
 
 /// The user wants to know now, whatever was answered before.
@@ -212,6 +256,10 @@ fn look_and_fetch(state: &Arc<AppState>) -> Result<(), DownloadError> {
         change(state, |found| found.step = Step::Fetching { share });
     })?;
     change(state, |found| {
+        // Looking again every half hour finds the same one.
+        if found.package != package || found.ready_ms == 0 {
+            found.ready_ms = update::now_ms();
+        }
         found.package = package;
         found.step = Step::Ready;
     });
@@ -307,7 +355,7 @@ fn replace_program(new: &Path, arguments: &[&str]) -> Result<(), String> {
     bolo_platform::start_successor(arguments).map_err(|problem| problem.to_string())
 }
 
-/// Tidy up after an update, and say that it worked.
+/// Tidy up after an update, and show what is new in it.
 pub fn finish(state: &Arc<AppState>, is_new: bool) {
     let state = Arc::clone(state);
     std::thread::spawn(move || {
@@ -315,13 +363,34 @@ pub fn finish(state: &Arc<AppState>, is_new: bool) {
             update::tidy_up(folder, &state.paths);
         }
         if is_new {
-            // The bar's page has to be there first.
+            // Windows may still be busy with the old version for a moment.
             std::thread::sleep(Duration::from_secs(3));
-            overlay::note(
-                &state,
-                format!("Bolo is now version {}.", update::current()),
-                Duration::from_secs(4),
-            );
+            if may_show(&state) {
+                windows::show_news(&state, false);
+            } else {
+                // During a presentation or a film, it waits.
+                state.updates.has_news.store(true, Ordering::SeqCst);
+            }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_version_waits_for_a_quiet_moment() {
+        let minutes = |count: u64| Duration::from_secs(count * 60);
+        assert!(!is_quiet(Some(minutes(1)), 0), "somebody is at work");
+        assert!(is_quiet(Some(minutes(2)), 0), "nobody has touched anything");
+        assert!(
+            !is_quiet(None, 2 * 60 * MINUTE_MS),
+            "unknown, and not waited long"
+        );
+        assert!(
+            is_quiet(Some(Duration::ZERO), WAIT_AT_MOST_MS),
+            "it waited for hours"
+        );
+    }
 }

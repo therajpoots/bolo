@@ -16,6 +16,7 @@ pub mod llm;
 pub mod memory;
 pub mod modes;
 pub mod net;
+pub mod news;
 pub mod notes;
 mod numbers;
 pub mod paths;

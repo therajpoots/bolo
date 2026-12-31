@@ -2,6 +2,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Answer every request with the same status line and body after `delay`.
@@ -12,12 +13,28 @@ pub fn serve(status: &'static str, body: impl Into<String>, delay: Duration) -> 
 
 /// The same with a body for each request. The last one stays.
 pub fn serve_in_turn(status: &'static str, bodies: Vec<String>, delay: Duration) -> String {
+    serve_and_keep(status, bodies, delay).0
+}
+
+/// Answer like `serve`, and keep the body of every request, in order.
+pub fn serve_recording(status: &'static str, body: impl Into<String>) -> (String, Arc<Mutex<Vec<String>>>) {
+    serve_and_keep(status, vec![body.into()], Duration::ZERO)
+}
+
+fn serve_and_keep(
+    status: &'static str,
+    bodies: Vec<String>,
+    delay: Duration,
+) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&received);
     std::thread::spawn(move || {
         let mut turn = 0;
         while let Ok((mut stream, _)) = listener.accept() {
-            read_request(&mut stream);
+            let request = read_request(&mut stream);
+            kept.lock().unwrap().push(request);
             std::thread::sleep(delay);
             let body = &bodies[turn.min(bodies.len() - 1)];
             turn += 1;
@@ -29,12 +46,12 @@ pub fn serve_in_turn(status: &'static str, bodies: Vec<String>, delay: Duration)
             );
         }
     });
-    format!("http://{address}")
+    (format!("http://{address}"), received)
 }
 
-/// Read the whole request. Closing a socket with unread data resets it, and
-/// the client would lose the answer.
-fn read_request(stream: &mut TcpStream) {
+/// Read the whole request and return its body. Closing a socket with unread
+/// data resets it, and the client would lose the answer.
+fn read_request(stream: &mut TcpStream) -> String {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut request = Vec::new();
     let mut buffer = [0u8; 8192];
@@ -48,11 +65,11 @@ fn read_request(stream: &mut TcpStream) {
                 .and_then(|(_, value)| value.trim().parse::<usize>().ok())
                 .unwrap_or(0);
             if body.len() >= expected {
-                return;
+                return body.to_owned();
             }
         }
         match stream.read(&mut buffer) {
-            Ok(0) | Err(_) => return,
+            Ok(0) | Err(_) => return String::new(),
             Ok(count) => request.extend_from_slice(&buffer[..count]),
         }
     }

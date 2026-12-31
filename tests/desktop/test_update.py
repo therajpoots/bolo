@@ -2,10 +2,13 @@
 
     python test_update.py files <folder with an older bolo.exe>
     python test_update.py msix <older package> <certificate>
+    python test_update.py automatic <folder with an older bolo.exe>
 
 For a computer that nobody uses: it starts Bolo, presses "Install now", and with
 `msix` it installs the package and trusts its certificate, which needs
-administrator rights. .github/workflows/release-test.yml does all of it.
+administrator rights. `automatic` presses nothing and waits until the new version
+has installed itself and shows what is new. .github/workflows/release-test.yml
+does all of it.
 """
 
 import json
@@ -18,7 +21,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from devtools import ENVIRONMENT, find_page
+from devtools import ENVIRONMENT, find_page, pages
 
 NAME = "therajpoots.Bolo"
 NEWEST = "https://api.github.com/repos/therajpoots/bolo/releases/latest"
@@ -53,6 +56,13 @@ def wait_for(what, condition, seconds=120):
             return
         time.sleep(1)
     check(what, False)
+
+
+def write_settings(data, install_by_itself):
+    """Settings for the old version, before it starts."""
+    data.mkdir(parents=True, exist_ok=True)
+    settings = {"version": 4, "updates": {"automatic": True, "install_by_itself": install_by_itself}}
+    (data / "config.json").write_text(json.dumps(settings), encoding="utf-8")
 
 
 def newest_version():
@@ -93,7 +103,8 @@ def test_files(source, pictures):
     folder = Path(tempfile.mkdtemp(prefix="bolo-update-"))
     program = folder / "Bolo"
     shutil.copytree(source, program)
-    (program / "data").mkdir(exist_ok=True)
+    # The question is tested here; installing by itself further down.
+    write_settings(program / "data", install_by_itself=False)
     subprocess.Popen([program / "bolo.exe"], cwd=program, env={**os.environ, **ENVIRONMENT})
     try:
         newest = press_install(pictures)
@@ -110,6 +121,39 @@ def test_files(source, pictures):
             lambda: reachable
             and after.run("window.__TAURI__.core.invoke('update_status').then((status) => status.state)") == "newest",
         )
+    finally:
+        subprocess.run(["taskkill", "/IM", "bolo.exe", "/T", "/F"], capture_output=True)
+
+
+def test_automatic(source, pictures):
+    """Nobody presses anything: the new version installs itself and says what is new."""
+    folder = Path(tempfile.mkdtemp(prefix="bolo-automatic-"))
+    program = folder / "Bolo"
+    shutil.copytree(source, program)
+    write_settings(program / "data", install_by_itself=True)
+    old = subprocess.run([program / "bolo-cli.exe", "--version"], capture_output=True, text=True).stdout.split()[-1]
+    print(f"        {old} is running", flush=True)
+    subprocess.Popen([program / "bolo.exe", "--hidden"], cwd=program, env={**os.environ, **ENVIRONMENT})
+    try:
+        newest = newest_version()
+        # A look after half a minute, the download, and two minutes without anybody at the computer.
+        wait_for(
+            f"{newest} has installed itself",
+            lambda: any("--updated" in line for line in running()),
+            seconds=420,
+        )
+        news = find_page("What is new in Bolo", seconds=120)
+        wait_for("it says what is new", lambda: news.run("document.querySelectorAll('.offer-news li').length") > 0)
+        text = news.run("document.getElementById('news').innerText")
+        check(f"it says that it is {newest} now", f"Bolo is now version {newest}" in text)
+        pictures.mkdir(parents=True, exist_ok=True)
+        (pictures / "news.png").write_bytes(news.picture())
+        stated = subprocess.run([program / "bolo-cli.exe", "--version"], capture_output=True, text=True).stdout
+        check("the command line is new as well", newest in stated)
+        offline = subprocess.run([program / "bolo-cli.exe", "news"], capture_output=True, text=True).stdout
+        check("what is new can be read without internet", offline.startswith(f"Bolo {newest}") and len(offline) > 60)
+        news.call("Runtime.evaluate", expression="document.querySelector('.offer-buttons .primary').click()")
+        wait_for("OK closes it", lambda: not any(page.get("title") == "What is new in Bolo" for page in pages()))
     finally:
         subprocess.run(["taskkill", "/IM", "bolo.exe", "/T", "/F"], capture_output=True)
 
@@ -137,6 +181,7 @@ def test_msix(package, certificate, pictures):
     installed = lambda: powershell(f"(Get-AppxPackage {NAME}).Version")
     family = powershell(f"(Get-AppxPackage {NAME}).PackageFamilyName")
     print(f"        {family} {installed()}", flush=True)
+    write_settings(Path(os.environ["LOCALAPPDATA"]) / "Packages" / family / "LocalState", install_by_itself=False)
     entrance = Path(os.environ["LOCALAPPDATA"]) / "Microsoft/WindowsApps" / family / "bolo.exe"
     subprocess.Popen([str(entrance)], env={**os.environ, **ENVIRONMENT})
     try:
@@ -158,5 +203,5 @@ if __name__ == "__main__":
     kind, *arguments = sys.argv[1:]
     places = [Path(argument).resolve() for argument in arguments]
     target = Path("pictures").resolve() / kind
-    {"files": test_files, "msix": test_msix}[kind](*places, target)
+    {"files": test_files, "msix": test_msix, "automatic": test_automatic}[kind](*places, target)
     print(f"Updated by {kind}.")

@@ -2,6 +2,15 @@
 
 The part about a version is also shown by Bolo before it installs that version, so it is written for people who use Bolo.
 
+## 0.6.0
+
+**New versions install themselves, and seven more language models to choose from.**
+
+- Bolo now installs a new version by itself, once you have not touched the computer for two minutes and nothing is under way, and then shows what is new. Would you rather decide yourself? Switch off *Settings → About → Install them by themselves*.
+- What is new in every version is now part of Bolo, so you can read it without internet: under *Settings → About*, with *What is new* in the menu of its icon next to the clock, or with `bolo-cli news`.
+- *LFM3 1.7B* by Liquid AI is a new language model for every mode, quick on the processor.
+- New under *Settings → Models → Cleanup only*: *S1-mini* by Superwhisper, *SpeakoFlow Mini*, *Quill 0.8B* and *2B*, *FlowScribe 350M* and *Mumble Cleanup*. They were made for one job, tidying up English dictation, and apply what you correct while you speak: "Friday, no, Thursday" becomes "Thursday". They are small and quick, but Roman Urdu only gets punctuation from them, and they cannot translate or write anew, nor plan for the assistant or write meeting notes. Bolo sends each the exact prompt it was trained with.
+
 ## 0.5.2
 
 **Telegram's TinyASR: speech recognition in 33 MB.**

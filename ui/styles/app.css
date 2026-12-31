@@ -1171,3 +1171,18 @@ textarea.long {
   font-family: inherit;
   white-space: pre-wrap;
 }
+
+/* What is new in each version, under About. Bolo carries these notes with it. */
+.news-version + .news-version {
+  border-top: 1px solid var(--line);
+}
+
+.news-version summary h3 {
+  font: 500 13px/1.45 var(--text);
+}
+
+.news-text {
+  padding: 0 0 16px 20px;
+  color: var(--ink-2);
+  font-size: 12.5px;
+}

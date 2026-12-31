@@ -439,14 +439,20 @@ impl Default for InterfaceConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct UpdateConfig {
-    /// Look for a new version of Bolo on GitHub once a day, download it and ask
-    /// whether to install it. Nothing is ever installed without asking.
+    /// Look for a new version of Bolo on GitHub every half hour and download it.
     pub automatic: bool,
+    /// Install a downloaded version when nobody has used the computer for two
+    /// minutes and Bolo has no work in hand, then show what is new. Off: ask
+    /// first.
+    pub install_by_itself: bool,
 }
 
 impl Default for UpdateConfig {
     fn default() -> Self {
-        Self { automatic: true }
+        Self {
+            automatic: true,
+            install_by_itself: true,
+        }
     }
 }
 

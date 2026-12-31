@@ -60,10 +60,18 @@ good for packages of Bolo only, not for websites or other certificates. To do it
 
 ### New versions
 
-Every half hour, and when you open its window, Bolo looks on GitHub for a new version. A small window
-then shows what is new, and you decide: install it now, later, or skip that version. Your settings,
-history and models stay. *Settings → About* switches it off, and `bolo-cli update` does the same in a
-terminal.
+Every half hour, and when you open its window, Bolo looks on GitHub for a new version and downloads
+it. As soon as you have not touched the computer for two minutes and Bolo is not busy, the new version
+installs itself, and a small window in the corner shows what is new. Your settings, history and models
+stay. A dictation, a meeting or a file in progress is never interrupted.
+
+Would you rather decide yourself? Switch off *Settings → About → Install them by themselves*. Then
+the small window asks first: install it now, later, or skip that version. `bolo-cli update` does the
+same in a terminal.
+
+What is new in every version is part of Bolo, so it can be read without internet: under
+*Settings → About*, with *What is new* in the menu of its icon next to the clock, or with
+`bolo-cli news`.
 
 <img src="docs/images/update.jpg" width="430" alt="The question whether to install a new version">
 
@@ -120,6 +128,33 @@ In *Clean* and *Slack / chat*, every word stays yours: Bolo takes over punctuati
 spelling from the language model and puts everything else back as you said it. The other modes may
 change the wording, but not lose or invent a number or a "not". If the model is missing, too slow or
 fails these checks, Bolo inserts your exact words and says why.
+
+### Language models
+
+*Qwen3.5 2B* is suggested. Under *Settings → Models* you can choose another one:
+
+| Model | Download | Memory | Good at | Keep in mind |
+|---|---|---|---|---|
+| Qwen3.5 2B | 1.3 GB | 1.8 GB | every mode, Roman Urdu and English | |
+| Qwen3.5 0.8B | 533 MB | 0.9 GB | computers with little memory | more of its rewrites are turned away |
+| Qwen3.5 4B | 2.7 GB | 3.4 GB | translation and meeting notes | wants a GPU, or patience |
+| LFM3 1.7B | 1.1 GB | 1.6 GB | every mode, quick on the processor | less proven with Roman Urdu; free for companies under $10M a year |
+
+The models under *Cleanup only* were trained for one job: tidying up English dictation, including
+what you correct while you speak ("send it Friday, no, Thursday" becomes "Send it Thursday."). They are
+small and quick, and Bolo sends each the exact prompt it was trained with. But Roman Urdu only gets
+punctuation and capitals from them, *To English*, *Commit / PR note*, *Agent prompt* and *Edit
+selection* insert your words as you said them, and the assistant and meeting notes need one of the
+models above.
+
+| Model | Download | Memory | Good at | Keep in mind |
+|---|---|---|---|---|
+| S1-mini by Superwhisper | 484 MB | 1.2 GB | corrections, numbers, dates, email addresses; lays out emails | more memory than its size suggests |
+| SpeakoFlow Mini | 542 MB | 0.8 GB | applies your corrections, rarely touches what was right | expects fillers and numbers to be handled by rules first, so some stay |
+| Quill 0.8B | 529 MB | 0.8 GB | fillers, stutters and false starts, never rephrases | writes numbers as you said them |
+| Quill 2B | 1.3 GB | 1.6 GB | the same, with some light tidying | slower |
+| FlowScribe 350M | 366 MB | 0.6 GB | the smallest: corrections, spoken punctuation, your vocabulary, email and chat layout | the newest and least known |
+| Mumble Cleanup | 398 MB | 0.6 GB | fillers, repeats, false starts, times like 2:30 | trained mostly on made-up examples |
 
 ### Assistant
 
@@ -216,6 +251,7 @@ bolo-cli rewrite --mode email "sara ko likho ke invoice attached hai"
 bolo-cli assist "calculator kholo"             show what the assistant would do, without doing it
 bolo-cli models                                list, --install, --remove, --verify
 bolo-cli update                                look for a new version and install it
+bolo-cli news [--all]                          what is new in this version, without internet
 bolo-cli smoke                                 test the real microphone, models and insertion
 ```
 

@@ -5,8 +5,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::catalog::{Cleanup, ModelSpec};
 use crate::net::{self, Interrupt, Reach};
-use crate::prompt::Message;
+use crate::prompt::{self, Destination, Message};
+use crate::vocabulary::Vocabulary;
 
 /// Some small models go on with empty lines until they are stopped. In JSON a new
 /// line is written like this.
@@ -56,6 +58,9 @@ pub enum LlmError {
     /// Nobody wanted the answer any more.
     #[error("it was stopped")]
     Interrupted,
+    /// The model in use was trained for nothing else.
+    #[error("{0} only cleans up dictation. Choose a model such as Qwen3.5 2B in Models for this")]
+    OnlyCleansUp(String),
 }
 
 /// Which of the server's parallel slots a request uses. Keeping dictation in a
@@ -87,6 +92,8 @@ pub struct LlmClient {
     endpoint: Endpoint,
     reach: Reach,
     interrupt: Interrupt,
+    /// The model Bolo runs behind the endpoint, when it is Bolo's own server.
+    model: Option<&'static ModelSpec>,
 }
 
 #[derive(Deserialize)]
@@ -136,6 +143,28 @@ impl LlmClient {
             endpoint,
             reach,
             interrupt: Interrupt::never(),
+            model: None,
+        }
+    }
+
+    /// The server runs this model from the catalog.
+    pub fn running(mut self, model: &'static ModelSpec) -> Self {
+        self.model = Some(model);
+        self
+    }
+
+    /// The model and how it must be asked, when it does nothing but clean up
+    /// dictation.
+    pub fn cleanup_model(&self) -> Option<(&'static ModelSpec, Cleanup)> {
+        self.model
+            .and_then(|model| model.cleanup.map(|cleanup| (model, cleanup)))
+    }
+
+    /// An error for work that a model which only cleans up cannot do.
+    pub fn general_needed(&self) -> Result<(), LlmError> {
+        match self.cleanup_model() {
+            Some((model, _)) => Err(LlmError::OnlyCleansUp(model.name.to_owned())),
+            None => Ok(()),
         }
     }
 
@@ -243,7 +272,11 @@ impl LlmClient {
                     "temperature": 0,
                     "max_tokens": max_tokens,
                     "cache_prompt": true,
-                    "id_slot": match lane { Lane::Dictation => 0, Lane::Background => 1 },
+                    // A model that only cleans up has a single slot.
+                    "id_slot": match lane {
+                        Lane::Background if self.cleanup_model().is_none() => 1,
+                        _ => 0,
+                    },
                     "chat_template_kwargs": { "enable_thinking": false },
                 });
                 if let Some(schema) = schema {
@@ -270,11 +303,23 @@ impl LlmClient {
     /// dictation in a mode is as fast as the next ones. It also has to write a
     /// few words: a graphics card prepares separate programs for that.
     pub fn warm_up(&self, prefix: &[Message]) -> Result<Completion, LlmError> {
-        let mut messages = prefix.to_vec();
-        messages.push(Message::new(
-            "user",
-            "<speech>\nji bilkul main kal subah das baje tak aa jaoon ga\n</speech>",
-        ));
+        let messages = match self.cleanup_model() {
+            // Its own prompt is short and the same for every mode.
+            Some((_, style)) => prompt::cleanup(
+                style,
+                Destination::General,
+                &Vocabulary::default(),
+                "so um i will be there by friday no wait thursday",
+            ),
+            None => {
+                let mut messages = prefix.to_vec();
+                messages.push(Message::new(
+                    "user",
+                    "<speech>\nji bilkul main kal subah das baje tak aa jaoon ga\n</speech>",
+                ));
+                messages
+            }
+        };
         self.complete(&messages, 10, Lane::Dictation, Duration::from_secs(90))
     }
 

@@ -287,6 +287,12 @@ pub trait Desktop: Send + Sync {
         true
     }
 
+    /// How long nobody has touched the keyboard or the mouse, where the system
+    /// tells.
+    fn idle_time(&self) -> Option<Duration> {
+        None
+    }
+
     fn set_start_with_system(&self, enabled: bool) -> Result<()>;
 
     /// The volume of a microphone, by its id in `bolo_audio` or by the system's own

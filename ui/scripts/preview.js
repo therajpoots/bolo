@@ -78,7 +78,7 @@ const config = {
     start_with_system: false,
   },
   assistant: { quick_drafts: false, search: "https://www.google.com/search?q={query}" },
-  updates: { automatic: true },
+  updates: { automatic: true, install_by_itself: true },
   active_mode: "clean",
   modes: [
     mode("raw", "Raw", "Exact words, no rewriting. Fastest.", "raw"),
@@ -167,6 +167,13 @@ const models = [
   model("qwen3.5-2b", "language", "Qwen3.5 2B", "Fixes punctuation, casing and slips, and rewrites for email or chat. Light and reliable.", "", "Apache 2.0", 1_280_835_840, 1800, { installed: !isNew, recommended: true }),
   model("qwen3.5-0.8b", "language", "Qwen3.5 0.8B", "For computers with little memory. Good punctuation, but more of its rewrites are rejected.", "", "Apache 2.0", 532_517_120, 900),
   model("qwen3.5-4b", "language", "Qwen3.5 4B", "Better at translation and meeting notes. Needs a GPU with 6 GB or some patience.", "", "Apache 2.0", 2_740_937_888, 3400),
+  model("lfm3-1.7b", "language", "LFM3 1.7B", "Liquid AI's newest small model. Does every mode, like Qwen, and is quick on the processor. Less proven with Roman Urdu.", "", "LFM Open License 1.0", 1_099_627_808, 1600),
+  model("s1-mini", "language", "S1-mini by Superwhisper", "Superwhisper's cleanup model. Applies corrections like \"Friday, no, Thursday\" and writes numbers, dates and email addresses properly.", "English", "Apache 2.0 and its name kept", 484_219_808, 1200, { cleanup: "plain" }),
+  model("speakoflow-mini", "language", "SpeakoFlow Mini", "Applies the corrections you say and leaves everything else exactly as you said it. Rarely touches text that was right.", "English", "Apache 2.0", 541_903_616, 800, { cleanup: "plain" }),
+  model("quill-0.8b", "language", "Quill 0.8B", "Removes fillers, stutters and false starts and adds punctuation, without rephrasing anything. Quick on any processor.", "English", "Apache 2.0", 529_296_832, 800, { cleanup: "plain" }),
+  model("quill-2b", "language", "Quill 2B", "Quill with some light tidying on top. Slower and twice the memory.", "English", "Apache 2.0", 1_274_396_096, 1600, { cleanup: "plain" }),
+  model("flowscribe-350m", "language", "FlowScribe 350M", "The smallest. Applies corrections, spoken punctuation and your vocabulary, and lays out emails and chat messages.", "English", "Apache 2.0", 366_195_232, 550, { cleanup: "plain" }),
+  model("mumble-cleanup", "language", "Mumble Cleanup", "Removes fillers, repeats and false starts and fixes punctuation, without rewording. The llama.cpp build of Mumble's model, retrained in two stages.", "English", "Apache 2.0", 397_807_904, 600, { cleanup: "plain" }),
 ];
 
 const RELEASE = {
@@ -675,6 +682,11 @@ const commands = {
     emit("install", { state: "finished" });
   },
   update_status: () => update,
+  release_notes: () => [
+    { version: snapshot().version, text: RELEASE.notes },
+    { version: "0.5.1", text: "**The assistant does what you say, and your words come out clean.**\n\n- *Ctrl+Space* works every time." },
+    { version: "0.5.0", text: "- *Assistant*: hold a second key and tell Bolo what to do, in Roman Urdu or English." },
+  ],
   async look_for_update() {
     const show = (change) => emit("update", (update = { ...update, ...change }));
     show({ state: "looking" });

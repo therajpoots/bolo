@@ -136,6 +136,9 @@ jobs:
           Set-ItemProperty $key 'bolo.exe' '--remote-debugging-port=9333 --remote-allow-origins=*'
       - name: Update the files
         run: python tests/desktop/test_update.py files target/release
+      - name: The files update themselves while nobody is there
+        if: success() || failure()
+        run: python tests/desktop/test_update.py automatic target/release
       - name: Update the package
         if: success() || failure()
         run: python tests/desktop/test_update.py msix old.msix packaging/Bolo.cer

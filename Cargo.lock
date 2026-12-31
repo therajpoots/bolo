@@ -380,7 +380,7 @@ dependencies = [
 
 [[package]]
 name = "bolo-app"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "bolo-audio",
  "bolo-core",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "bolo-audio"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "cpal",
  "hound",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "bolo-cli"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "bolo-audio",
@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "bolo-core"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "bolo-engine",
  "chrono",
@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "bolo-engine"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -457,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "bolo-platform"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "arboard",
  "bolo-core",
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "bolo-runtime"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "bolo-audio",
  "bolo-core",

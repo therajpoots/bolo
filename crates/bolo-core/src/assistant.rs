@@ -214,6 +214,9 @@ pub fn schema() -> Value {
 
 /// Ask the language model what to do about `spoken`.
 pub fn plan(client: &LlmClient, spoken: &str, timeout: Duration) -> Result<Plan, String> {
+    client
+        .general_needed()
+        .map_err(|problem| format!("The assistant needs another language model: {problem}."))?;
     let spoken = spoken.trim();
     if spoken.is_empty() {
         return Err("There was no command.".into());
@@ -1559,6 +1562,19 @@ mod tests {
         assert!(!shows_document("Word") && !shows_document("Opening - Word"));
         assert!(has_documents("MS Word") && has_documents("VS Code") && has_documents("Notepad"));
         assert!(!has_documents("WhatsApp") && !has_documents("Sticky Notes"));
+    }
+
+    #[test]
+    fn a_model_that_only_cleans_up_is_not_asked_to_plan() {
+        use crate::llm::Endpoint;
+        use crate::net::Reach;
+        // Nothing listens there: asking would fail differently.
+        let url = "http://127.0.0.1:9".to_owned();
+        let model = crate::catalog::find("speakoflow-mini").unwrap();
+        let client =
+            LlmClient::new(Endpoint::LlamaCpp { url, api_key: None }, Reach::Loopback).running(model);
+        let problem = plan(&client, "open notepad", Duration::from_secs(1)).unwrap_err();
+        assert!(problem.contains("only cleans up"), "{problem}");
     }
 
     #[test]

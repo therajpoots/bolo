@@ -30,6 +30,10 @@ pub fn create(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<()> {
                     let state = Arc::clone(&state);
                     std::thread::spawn(move || windows::show_update(&state, true));
                 }
+                "news" => {
+                    let state = Arc::clone(&state);
+                    std::thread::spawn(move || windows::show_news(&state, true));
+                }
                 "dictate" => state.dictation().toggle(),
                 "open" => windows::show_main(app),
                 "quit" => app.exit(0),
@@ -91,6 +95,7 @@ fn menu(app: &AppHandle, config: &Config, update: Option<&str>) -> tauri::Result
             &item("dictate", "Start or stop dictation")?,
             &modes,
             &PredefinedMenuItem::separator(app)?,
+            &item("news", "What is new")?,
             &item("quit", "Quit Bolo")?,
         ],
     )?;
