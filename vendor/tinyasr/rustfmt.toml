@@ -1,0 +1,2 @@
+# Upstream's own formatting is kept, so that updates stay a plain copy.
+disable_all_formatting = true

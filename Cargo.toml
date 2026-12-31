@@ -9,9 +9,11 @@ members = [
     "crates/bolo-platform",
     "crates/bolo-runtime",
 ]
+# Libraries copied from elsewhere keep their own style and lints.
+exclude = ["vendor"]
 
 [workspace.package]
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 rust-version = "1.95"
 license = "MIT"

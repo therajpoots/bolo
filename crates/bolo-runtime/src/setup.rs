@@ -62,7 +62,11 @@ impl Item {
 pub fn plan(speech: Option<&str>, language: Option<&str>) -> Result<Vec<Item>, DownloadError> {
     let mut ids = Vec::new();
     if let Some(speech) = speech {
-        ids.extend(["speech-engine", catalog::VOICE_DETECTION, speech]);
+        ids.extend(["speech-engine", catalog::VOICE_DETECTION]);
+        if catalog::find(speech).is_some_and(ModelSpec::is_tinyasr) {
+            ids.push(catalog::TINY_VOICE_DETECTION);
+        }
+        ids.push(speech);
     }
     if let Some(language) = language {
         ids.extend(["language-engine", language]);
@@ -173,6 +177,24 @@ mod tests {
             ["speech-engine", catalog::VOICE_DETECTION, catalog::SPEECH_DEFAULT]
         );
         assert!(plan(Some("no-such-model"), None).is_err());
+    }
+
+    #[test]
+    fn a_tinyasr_model_brings_its_own_voice_detection() {
+        if catalog::engine(Component::Speech).is_none() {
+            return;
+        }
+        let items = with_requirements(Item::find("tinyasr-english").unwrap()).unwrap();
+        let ids: Vec<&str> = items.iter().map(Item::id).collect();
+        assert_eq!(
+            ids,
+            [
+                "speech-engine",
+                catalog::VOICE_DETECTION,
+                catalog::TINY_VOICE_DETECTION,
+                "tinyasr-english"
+            ]
+        );
     }
 
     #[test]

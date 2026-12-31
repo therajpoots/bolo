@@ -31,6 +31,9 @@ $speech = [ordered]@{
     # In the script of the language it has heard.
     'whisper-turbo'       = $urdu, 'پاکستان|पाकिस्तान|pakistan'
     'parakeet-v3'         = $english, 'fox'
+    # Telegram's small models.
+    'tinyasr-english'     = $english, 'fox'
+    'tinyasr-urdu'        = $urdu, 'پاکستان'
 }
 $sentence = 'kal subah das baje client ke sath meeting hai to laptop saath le aana'
 # "Clean" gives a capital letter and leaves every word as it was said.

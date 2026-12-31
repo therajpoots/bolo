@@ -18,6 +18,7 @@ use crate::engine::{
 use crate::gguf;
 use crate::protocol::{read_frame, write_frame, DeviceChoice, Event, FailureKind, LoadRequest, Request};
 use crate::segmenter::{LoudnessDetector, Piece, Segmenter, Settings, Work};
+use crate::tiny::Tiny;
 use crate::SAMPLE_RATE;
 
 /// Entry point of `bolo --worker` and `bolo-cli worker`. Returns when stdin
@@ -59,6 +60,9 @@ struct State {
     stream: Option<Stream>,
     /// A draft is being computed for audio up to this sample.
     drafting_until: Option<usize>,
+    /// The model ends a sentence that goes on with "...". At the end of a
+    /// recording, the speaker has finished it.
+    closes_last: bool,
 }
 
 struct SpeakersJob {
@@ -318,9 +322,32 @@ enum Purpose {
     Last,
 }
 
-struct Loaded {
-    session: Session,
-    _model: Arc<Model>,
+/// What turns speech into words.
+enum Loaded {
+    Engine { session: Session, _model: Arc<Model> },
+    Tiny(Box<Tiny>),
+}
+
+impl Loaded {
+    /// Whether hints and the temperature make a difference.
+    fn is_whisper(&self) -> bool {
+        match self {
+            Self::Engine { session, .. } => session.model().is_whisper(),
+            Self::Tiny(_) => false,
+        }
+    }
+
+    fn run(
+        &mut self,
+        audio: &[f32],
+        options: &RunOptions,
+        cancel: &AtomicBool,
+    ) -> Result<Transcript, EngineError> {
+        match self {
+            Self::Engine { session, .. } => session.run_with(audio, options, cancel),
+            Self::Tiny(tiny) => tiny.run(audio, options, cancel),
+        }
+    }
 }
 
 fn compute_loop(shared: &Shared) {
@@ -333,10 +360,12 @@ fn compute_loop(shared: &Shared) {
                 loaded = None;
                 match load(&request) {
                     Ok((new, voice, event, window_seconds)) => {
+                        let closes_last = matches!(new, Loaded::Tiny(_));
                         loaded = Some(new);
                         let mut state = shared.lock();
                         state.voice = voice;
                         state.window_seconds = window_seconds;
+                        state.closes_last = closes_last;
                         drop(state);
                         send(&event);
                     }
@@ -359,9 +388,7 @@ fn compute_loop(shared: &Shared) {
                     continue;
                 };
                 let started = Instant::now();
-                let run = |audio: &[f32], start| {
-                    transcribe(&mut loaded.session, &shared.cancel, audio, start, &options)
-                };
+                let run = |audio: &[f32], start| transcribe(loaded, &shared.cancel, audio, start, &options);
                 let result = transcribe_all(&audio, start, reach, run);
                 let elapsed = started.elapsed().as_millis() as u64;
                 store(shared, id, purpose, result, elapsed);
@@ -403,6 +430,7 @@ fn next_piece(state: &mut State) -> Option<Task> {
         voice,
         window_seconds,
         drafting_until,
+        closes_last,
         ..
     } = state;
     let stream = slot.as_mut()?;
@@ -461,7 +489,7 @@ fn next_piece(state: &mut State) -> Option<Task> {
                 stream.segments.extend(segments);
             }
             if let Some(stream) = slot.take() {
-                complete(stream);
+                complete(stream, *closes_last);
             }
             None
         }
@@ -480,7 +508,10 @@ fn final_task(stream: &Stream, piece: &Piece, purpose: Purpose) -> Task {
     }
 }
 
-fn complete(stream: Stream) {
+fn complete(mut stream: Stream, closes_last: bool) {
+    if let Some(last) = stream.segments.last_mut().filter(|_| closes_last) {
+        last.text = crate::tiny::close(&last.text);
+    }
     let wait_ms = stream
         .finishing
         .map_or(0, |since| since.elapsed().as_millis() as u64);
@@ -543,8 +574,9 @@ fn store(
         }
         Purpose::Last => {
             stream.segments.extend(segments);
+            let closes_last = state.closes_last;
             if let Some(stream) = state.stream.take() {
-                complete(stream);
+                complete(stream, closes_last);
             }
         }
     }
@@ -578,15 +610,14 @@ fn transcribe_all(
 
 /// Run the model on one piece; times are relative to the whole stream.
 fn transcribe(
-    session: &mut Session,
+    loaded: &mut Loaded,
     cancel: &AtomicBool,
     audio: &[f32],
     start: usize,
     options: &RunOptions,
 ) -> Result<Vec<Segment>, EngineError> {
-    let transcript = listen(options, session.model().is_whisper(), |options| {
-        session.run_with(audio, options, cancel)
-    })?;
+    let is_whisper = loaded.is_whisper();
+    let transcript = listen(options, is_whisper, |options| loaded.run(audio, options, cancel))?;
     let tidy = |text: &str| {
         let text = remove_loops(text);
         if options.latin_only {
@@ -735,6 +766,9 @@ fn remove_loops(text: &str) -> String {
 type LoadResult = Result<(Loaded, Voice, Event, u32), EngineError>;
 
 fn load(request: &LoadRequest) -> LoadResult {
+    if Tiny::is_model(&request.model) {
+        return load_tiny(request);
+    }
     let started = Instant::now();
     let engine = Engine::open(&request.engine)?;
     // Another worker may hold the file; then its window is used as it is.
@@ -785,7 +819,7 @@ fn load(request: &LoadRequest) -> LoadResult {
         waits_for_gpu,
     };
     Ok((
-        Loaded {
+        Loaded::Engine {
             session,
             _model: model,
         },
@@ -793,6 +827,38 @@ fn load(request: &LoadRequest) -> LoadResult {
         event,
         window_seconds,
     ))
+}
+
+/// TinyASR runs in this process, on the processor. Where transcribe.cpp is
+/// there, its voice detection still cuts a stream into pieces.
+fn load_tiny(request: &LoadRequest) -> LoadResult {
+    let started = Instant::now();
+    let onnx = request
+        .onnx_voice_model
+        .as_deref()
+        .ok_or_else(|| EngineError::ModelMissing(request.model.with_file_name("silero_vad.onnx.gz")))?;
+    let tiny = Tiny::load(&request.model, onnx, request.threads)?;
+    let voice = request
+        .voice_model
+        .as_deref()
+        .and_then(|path| {
+            let engine = Engine::open(&request.engine).ok()?;
+            engine.load_model(path, Backend::Cpu, None).ok()
+        })
+        .and_then(|model| model.vad().ok())
+        .map_or_else(|| Voice::Loudness(LoudnessDetector::default()), Voice::Model);
+    // It takes any length; pieces stay short for a quick answer.
+    let window_seconds = request.window_seconds.clamp(10, gguf::FULL_WINDOW_SECONDS);
+    let event = Event::Loaded {
+        architecture: format!("tinyasr ({})", tiny.languages().join(", ")),
+        device: "CPU".into(),
+        window_seconds,
+        load_ms: started.elapsed().as_millis() as u64,
+        notice: (request.device == DeviceChoice::Gpu)
+            .then(|| "TinyASR models always run on the processor.".to_owned()),
+        waits_for_gpu: false,
+    };
+    Ok((Loaded::Tiny(Box::new(tiny)), voice, event, window_seconds))
 }
 
 fn prepare(
@@ -1004,6 +1070,7 @@ mod tests {
             engine: "".into(),
             model: model.clone(),
             voice_model: None,
+            onnx_voice_model: None,
             device,
             threads: 4,
             window_seconds: 15,

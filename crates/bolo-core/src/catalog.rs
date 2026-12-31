@@ -13,6 +13,8 @@ pub const SPEECH_DEFAULT: &str = "roman-urdu-turbo";
 pub const SPEECH_COMMERCIAL: &str = "hinglish-apex";
 pub const SPEECH_LIGHT: &str = "hinglish-swift";
 pub const VOICE_DETECTION: &str = "silero-vad";
+/// The same, as TinyASR models need it.
+pub const TINY_VOICE_DETECTION: &str = "silero-vad-onnx";
 pub const SPEAKERS: &str = "speakers";
 pub const LLM_DEFAULT: &str = "qwen3.5-2b";
 pub const LLM_LIGHT: &str = "qwen3.5-0.8b";
@@ -60,8 +62,16 @@ impl ModelSpec {
         )
     }
 
+    /// Every model lies directly in the models folder, also when it comes from a
+    /// folder of its repository.
     pub fn path(&self, paths: &Paths) -> PathBuf {
-        paths.models().join(self.file)
+        let name = Path::new(self.file).file_name().unwrap_or(self.file.as_ref());
+        paths.models().join(name)
+    }
+
+    /// Telegram's TinyASR runs it, not transcribe.cpp.
+    pub fn is_tinyasr(&self) -> bool {
+        self.file.ends_with(".tzf.gz")
     }
 
     pub fn is_installed(&self, paths: &Paths) -> bool {
@@ -314,6 +324,46 @@ pub const MODELS: &[ModelSpec] = &[
         memory_mb: 250,
     },
     ModelSpec {
+        id: "tinyasr-english",
+        role: Role::Speech,
+        name: "TinyASR English",
+        summary: "Telegram's tiny model: quick on any processor, with punctuation. For English only.",
+        languages: "English",
+        // The same file also knows Russian and Ukrainian.
+        language: Some("en"),
+        takes_language: false,
+        latin_only: false,
+        license: "Apache 2.0",
+        license_url: "https://www.apache.org/licenses/LICENSE-2.0",
+        commercial_use: true,
+        repository: "TelegramMessenger/TinyASR",
+        revision: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+        file: "models/en-ru-uk.tzf.gz",
+        bytes: 33_400_935,
+        sha256: "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53",
+        memory_mb: 150,
+    },
+    ModelSpec {
+        id: "tinyasr-urdu",
+        role: Role::Speech,
+        name: "TinyASR Urdu",
+        summary: "Telegram's tiny model for Urdu: quick on any processor, with punctuation. Writes Urdu script, not Roman Urdu.",
+        languages: "Urdu in Urdu script",
+        // The same file also knows Hindi and Marathi.
+        language: Some("ur"),
+        takes_language: false,
+        latin_only: false,
+        license: "Apache 2.0",
+        license_url: "https://www.apache.org/licenses/LICENSE-2.0",
+        commercial_use: true,
+        repository: "TelegramMessenger/TinyASR",
+        revision: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+        file: "models/hi-mr-ur.tzf.gz",
+        bytes: 31_845_582,
+        sha256: "e3e961db0dfb0fc7508b70015280a1e7aae97d5a458840ca08b7d475e59a94ed",
+        memory_mb: 150,
+    },
+    ModelSpec {
         id: "silero-vad",
         role: Role::Voice,
         name: "Silero voice detection",
@@ -331,6 +381,25 @@ pub const MODELS: &[ModelSpec] = &[
         bytes: 1_241_056,
         sha256: "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6",
         memory_mb: 20,
+    },
+    ModelSpec {
+        id: TINY_VOICE_DETECTION,
+        role: Role::Voice,
+        name: "Silero voice detection for TinyASR",
+        summary: "Finds the pauses in speech for the TinyASR models.",
+        languages: "",
+        language: None,
+        takes_language: false,
+        latin_only: false,
+        license: "MIT",
+        license_url: "https://opensource.org/license/mit",
+        commercial_use: true,
+        repository: "TelegramMessenger/TinyASR",
+        revision: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+        file: "models/silero_vad.onnx.gz",
+        bytes: 1_936_861,
+        sha256: "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+        memory_mb: 10,
     },
     ModelSpec {
         id: "speakers",
@@ -504,6 +573,7 @@ mod tests {
             SPEECH_COMMERCIAL,
             SPEECH_LIGHT,
             VOICE_DETECTION,
+            TINY_VOICE_DETECTION,
             SPEAKERS,
             LLM_DEFAULT,
             LLM_LIGHT,
@@ -513,6 +583,18 @@ mod tests {
         assert!(find(SPEECH_COMMERCIAL).unwrap().commercial_use);
         let ids: HashSet<_> = MODELS.iter().map(|model| model.id).collect();
         assert_eq!(ids.len(), MODELS.len());
+    }
+
+    #[test]
+    fn tinyasr_models_lie_beside_the_others() {
+        let paths = Paths::at(Path::new("data"));
+        for id in ["tinyasr-english", "tinyasr-urdu", TINY_VOICE_DETECTION] {
+            let spec = find(id).unwrap();
+            assert_eq!(spec.path(&paths).parent(), Some(paths.models().as_path()), "{id}");
+            assert!(spec.url().ends_with(&format!("/{}", spec.file)), "{id}");
+        }
+        assert!(find("tinyasr-urdu").unwrap().is_tinyasr());
+        assert!(!find(SPEECH_DEFAULT).unwrap().is_tinyasr());
     }
 
     #[test]

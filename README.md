@@ -35,6 +35,10 @@ your computer are selected already; they are downloaded once (about 2 GB).
 You need a 64-bit Intel or AMD processor and 8 GB of memory. A graphics card with 4 GB makes it
 several times faster; without one, expect several seconds per sentence.
 
+For a small and quick start, choose Telegram's *TinyASR* under *Settings → Models*: 33 MB, about
+150 MB of memory, and fast on any processor. It knows English, or Urdu written in Urdu script, but
+not Roman Urdu.
+
 ### As a Windows package (MSIX)
 
 ```powershell

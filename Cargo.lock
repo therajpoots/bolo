@@ -380,7 +380,7 @@ dependencies = [
 
 [[package]]
 name = "bolo-app"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "bolo-audio",
  "bolo-core",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "bolo-audio"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "cpal",
  "hound",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "bolo-cli"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "anyhow",
  "bolo-audio",
@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "bolo-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "bolo-engine",
  "chrono",
@@ -443,19 +443,21 @@ dependencies = [
 
 [[package]]
 name = "bolo-engine"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "anyhow",
+ "flate2",
  "hound",
  "libloading",
  "serde",
  "serde_json",
  "thiserror 2.0.24",
+ "tinyasr",
 ]
 
 [[package]]
 name = "bolo-platform"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "arboard",
  "bolo-core",
@@ -469,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "bolo-runtime"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "bolo-audio",
  "bolo-core",
@@ -4731,6 +4733,10 @@ dependencies = [
  "num-conv",
  "time-core",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
 
 [[package]]
 name = "tinystr"

@@ -2,6 +2,14 @@
 
 The part about a version is also shown by Bolo before it installs that version, so it is written for people who use Bolo.
 
+## 0.5.2
+
+**Telegram's TinyASR: speech recognition in 33 MB.**
+
+- Two new speech models under *Settings → Models*: *TinyASR English* and *TinyASR Urdu*, by Telegram. Each is a 33 MB download, needs about 150 MB of memory and is quick on any processor, with punctuation and capital letters. Two minutes of speech take a few seconds.
+- *TinyASR Urdu* writes Urdu in Urdu script, not Roman Urdu. For Roman Urdu, keep *Roman Urdu Turbo*.
+- Names and words in your *Vocabulary* help TinyASR as well.
+
 ## 0.5.1
 
 **The assistant does what you say, and your words come out clean.**

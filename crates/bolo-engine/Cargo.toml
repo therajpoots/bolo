@@ -1,6 +1,6 @@
 [package]
 name = "bolo-engine"
-description = "Local speech engine for Bolo: transcribe.cpp loaded at runtime, isolated in worker processes"
+description = "Local speech engine for Bolo: transcribe.cpp loaded at runtime and TinyASR built in, isolated in worker processes"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,10 +9,12 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+flate2 = "1"
 libloading.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tinyasr = { path = "../../vendor/tinyasr" }
 
 [dev-dependencies]
 anyhow.workspace = true

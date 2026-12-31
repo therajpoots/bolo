@@ -30,6 +30,9 @@ pub struct LoadRequest {
     pub model: PathBuf,
     /// Silero voice detection. Without it a loudness detector is used.
     pub voice_model: Option<PathBuf>,
+    /// Silero voice detection as ONNX, which a TinyASR model needs as well.
+    #[serde(default)]
+    pub onnx_voice_model: Option<PathBuf>,
     pub device: DeviceChoice,
     pub threads: usize,
     pub window_seconds: u32,

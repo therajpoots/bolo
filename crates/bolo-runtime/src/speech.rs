@@ -127,6 +127,16 @@ pub fn load_request(
         return Err("The speech engine is not installed yet. Get it in Models.".into());
     }
     let voice = catalog::find(catalog::VOICE_DETECTION).filter(|spec| spec.is_installed(paths));
+    // TinyASR needs voice detection of its own kind as well.
+    let onnx_voice = if bolo_engine::tiny::Tiny::is_model(&model.path) {
+        let spec = catalog::find(catalog::TINY_VOICE_DETECTION).filter(|spec| spec.is_installed(paths));
+        Some(spec.ok_or(format!(
+            "{} needs its voice detection, which is missing. Delete the model in Models and download it again.",
+            model.name
+        ))?)
+    } else {
+        None
+    };
     let threads = match (config.threads, live) {
         (0, true) => hardware.live_threads(),
         (0, false) => hardware.background_threads(),
@@ -136,6 +146,7 @@ pub fn load_request(
         engine: engine.folder(paths),
         model: model.path.clone(),
         voice_model: voice.map(|spec| spec.path(paths)),
+        onnx_voice_model: onnx_voice.map(|spec| spec.path(paths)),
         device: match config.device {
             ComputeDevice::Auto => DeviceChoice::Auto,
             ComputeDevice::Cpu => DeviceChoice::Cpu,

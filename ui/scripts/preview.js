@@ -161,6 +161,8 @@ const models = [
   model("whisper-turbo", "speech", "Whisper Large v3 Turbo", "OpenAI's general model for 100 languages. Writes Urdu in Urdu script.", "100 languages", "MIT", 619_628_096, 900, { takes_language: true }),
   model("parakeet-v3", "speech", "Parakeet TDT 0.6B v3", "NVIDIA's fast model for English and other European languages. No Urdu.", "English and 24 European languages", "CC BY 4.0", 485_425_504, 700),
   model("hinglish-swift", "speech", "Hinglish Swift", "A tiny Roman Hindi/Urdu model for old computers. Quick, but makes more mistakes.", "Roman Hindi/Urdu, English", "Apache 2.0", 84_961_984, 250),
+  model("tinyasr-english", "speech", "TinyASR English", "Telegram's tiny model: quick on any processor, with punctuation. For English only.", "English", "Apache 2.0", 33_400_935, 150, { missing: 33_400_935 + 1_936_861 }),
+  model("tinyasr-urdu", "speech", "TinyASR Urdu", "Telegram's tiny model for Urdu: quick on any processor, with punctuation. Writes Urdu script, not Roman Urdu.", "Urdu in Urdu script", "Apache 2.0", 31_845_582, 150, { missing: 31_845_582 + 1_936_861 }),
   model("speakers", "speakers", "Speaker detection", "Tells the people in a meeting apart. Optional.", "", "OpenMDW 1.1", 108_664_384, 400, { installed: !isNew }),
   model("qwen3.5-2b", "language", "Qwen3.5 2B", "Fixes punctuation, casing and slips, and rewrites for email or chat. Light and reliable.", "", "Apache 2.0", 1_280_835_840, 1800, { installed: !isNew, recommended: true }),
   model("qwen3.5-0.8b", "language", "Qwen3.5 0.8B", "For computers with little memory. Good punctuation, but more of its rewrites are rejected.", "", "Apache 2.0", 532_517_120, 900),
@@ -168,11 +170,11 @@ const models = [
 ];
 
 const RELEASE = {
-  version: "0.5.0",
+  version: "0.5.2",
   notes:
-    "- *Assistant*: hold a second key and tell Bolo what to do, in Roman Urdu or English: \"notepad kholo aur kal ki meeting ka agenda likho\", \"calculator kholo\", \"Lahore ka mausam search karo\". It opens apps and web pages and writes text, and shows you what it will write before it does. Choose the key under *Settings → Assistant*. It uses the language model you already have, and works on Windows.\n- The bar no longer needs a browser on Windows. Bolo draws it itself, as it does the mini.\n- \"Saadhe\" is understood in every spelling: \"saadhe teen hazaar\" is 3,500, \"saade nau baje\" is 9:30.",
-  published: "2026-12-28T19:45:00Z",
-  page: "https://github.com/therajpoots/bolo/releases/tag/v0.5.0",
+    "**Telegram's TinyASR: speech recognition in 33 MB.**\n\n- Two new speech models under *Settings → Models*: *TinyASR English* and *TinyASR Urdu*, by Telegram. Each is a 33 MB download, needs about 150 MB of memory and is quick on any processor, with punctuation and capital letters. Two minutes of speech take a few seconds.\n- *TinyASR Urdu* writes Urdu in Urdu script, not Roman Urdu. For Roman Urdu, keep *Roman Urdu Turbo*.\n- Names and words in your *Vocabulary* help TinyASR as well.",
+  published: "2026-12-31T15:00:00Z",
+  page: "https://github.com/therajpoots/bolo/releases/tag/v0.5.2",
   bytes: 11_600_000,
 };
 let update = location.pathname.includes("update")
